@@ -9,13 +9,15 @@ typedef struct Job {
     struct Job *next;
 } Job;
 
-#define MAX_WORKERS 8
+#define MAX_WORKERS 12
+#define URGENT_WORKERS 4
 
 static pthread_t g_threads[MAX_WORKERS];
 static int g_nthreads = 0;
 static pthread_mutex_t g_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
 static Job *g_todo_head = NULL, *g_todo_tail = NULL;
+static Job *g_urgent_head = NULL, *g_urgent_tail = NULL;
 static Job *g_done_head = NULL, *g_done_tail = NULL;
 static int g_quit = 0;
 static int g_pending = 0;
@@ -36,12 +38,12 @@ static Job *pop(Job **head, Job **tail) {
 }
 
 static void *worker(void *arg) {
-    (void)arg;
+    int urgent_only = arg != NULL;
     for (;;) {
         pthread_mutex_lock(&g_mtx);
-        while (!g_quit && !g_todo_head) pthread_cond_wait(&g_cond, &g_mtx);
+        while (!g_quit && !g_urgent_head && (urgent_only || !g_todo_head)) pthread_cond_wait(&g_cond, &g_mtx);
         if (g_quit) { pthread_mutex_unlock(&g_mtx); break; }
-        Job *j = pop(&g_todo_head, &g_todo_tail);
+        Job *j = g_urgent_head ? pop(&g_urgent_head, &g_urgent_tail) : pop(&g_todo_head, &g_todo_tail);
         pthread_mutex_unlock(&g_mtx);
         if (j->work) j->work(j->ud);
         pthread_mutex_lock(&g_mtx);
@@ -54,11 +56,12 @@ static void *worker(void *arg) {
 int jobs_init(int nworkers) {
     if (nworkers > MAX_WORKERS) nworkers = MAX_WORKERS;
     g_quit = 0;
-    for (int i = 0; i < nworkers; i++) {
+    for (int i = 0; i < nworkers + URGENT_WORKERS && g_nthreads < MAX_WORKERS; i++) {
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, 256 * 1024);
-        if (pthread_create(&g_threads[g_nthreads], &attr, worker, NULL) == 0) g_nthreads++;
+        /* the last URGENT_WORKERS threads only take urgent jobs */
+        if (pthread_create(&g_threads[g_nthreads], &attr, worker, i >= nworkers ? (void *)1 : NULL) == 0) g_nthreads++;
         pthread_attr_destroy(&attr);
     }
     return g_nthreads > 0 ? 0 : -1;
@@ -86,6 +89,22 @@ void jobs_submit(JobFn work, JobFn done, void *ud) {
     push(&g_todo_head, &g_todo_tail, j);
     g_pending++;
     pthread_cond_signal(&g_cond);
+    pthread_mutex_unlock(&g_mtx);
+}
+
+void jobs_submit_urgent(JobFn work, JobFn done, void *ud) {
+    Job *j = malloc(sizeof(Job));
+    if (!j) {
+        if (done) done(ud);
+        return;
+    }
+    j->work = work;
+    j->done = done;
+    j->ud = ud;
+    pthread_mutex_lock(&g_mtx);
+    push(&g_urgent_head, &g_urgent_tail, j);
+    g_pending++;
+    pthread_cond_broadcast(&g_cond);
     pthread_mutex_unlock(&g_mtx);
 }
 

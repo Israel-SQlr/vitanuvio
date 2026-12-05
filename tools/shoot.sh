@@ -61,3 +61,17 @@ p = sys.argv[1]; d = json.load(open(p)); d["player.maxq"] = "480"; json.dump(d, 
 PY
 shot lowq VN_SHOTS="1600:../29_streams_480p.png" \
   VN_KEYS="700:down 730:down 760:down 830:right 900:confirm 1260:down 1290:right 1300:right 1450:confirm"
+# Home type tabs (All / Movies / Series), then each Home layout (Settings > Home screen > Layout)
+python3 - "$RUN/vn-data/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d.pop("player.maxq", None); json.dump(d, open(p, "w"))
+PY
+shot types VN_SHOTS="1200:../33_home_series.png" VN_KEYS="1000:triangle 1010:triangle 1100:down 1130:up"
+shot layout_pick VN_TAB=3 VN_SHOTS="400:../34_settings_layout.png" VN_KEYS="210:down 215:down 220:down 225:confirm 320:confirm"
+for L in 1:35_layout_showcase 2:36_layout_wide 3:37_layout_compact 4:38_layout_wall; do
+  python3 - "$RUN/vn-data/settings.json" "${L%%:*}" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d["home.layout"] = sys.argv[2]; d.pop("home.type", None); json.dump(d, open(p, "w"))
+PY
+  shot "layout${L%%:*}" VN_SHOTS="700:../${L#*:}.png"
+done

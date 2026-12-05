@@ -477,7 +477,7 @@ VnScreen *scr_details_create(const char *type, const char *id, const char *name,
             else free(base);
         }
         vn_screen_retain(&d->base);
-        jobs_submit(meta_work, meta_done, j);
+        jobs_submit_urgent(meta_work, meta_done, j);
     } else d->state = ST_FAILED;
     return &d->base;
 }

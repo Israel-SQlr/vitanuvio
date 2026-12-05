@@ -36,6 +36,14 @@
   watched history, collections and add-ons with Nuvio on your other devices. Profiles are supported.
 - **Home:** the focused title's artwork fills the screen behind its synopsis, with rows for your
   collections, Continue Watching, Library and every catalog, in the order you choose.
+  - **Type tabs:** All, Movies and Series (plus any other type your add-ons have) filter every row,
+    including Continue Watching and Library. Press △ to switch from anywhere on Home.
+  - **Five layouts** to choose from in Settings › Home screen › Layout:
+    - **Cinema:** the art and synopsis above rows of posters.
+    - **Showcase:** full-screen artwork with one row along the bottom.
+    - **Wide:** landscape backdrop cards, like a TV streaming app.
+    - **Compact:** small posters and a slim title bar, so more rows fit on screen.
+    - **Poster wall:** pick a row, then browse all of it as a poster grid.
 - **Discover:** under Search, browse any catalog by type, catalog and genre in an endless poster
   grid, just like the Nuvio app. Or search every add-on at once.
 - **Collections:** Nuvio collections appear as rows of folders on Home. Create, rename, pin and
@@ -87,6 +95,9 @@
 | ![Updates](docs/screenshots/27_settings_updates.png) | ![Support with PayPal](docs/screenshots/28_settings_support.png) |
 | ![Streams limited to 480p](docs/screenshots/29_streams_480p.png) | ![Sign in with a QR code](docs/screenshots/30_sign_in_qr.png) |
 | ![Update pop-up](docs/screenshots/32_update_popup.png) | ![Sign out](docs/screenshots/31_sign_out.png) |
+| ![Home filtered to Series](docs/screenshots/33_home_series.png) | ![Choosing a Home layout](docs/screenshots/34_settings_layout.png) |
+| ![Showcase layout](docs/screenshots/35_layout_showcase.png) | ![Wide layout](docs/screenshots/36_layout_wide.png) |
+| ![Compact layout](docs/screenshots/37_layout_compact.png) | ![Poster wall layout](docs/screenshots/38_layout_wall.png) |
 
 <sub>Screenshots are rendered by the app itself at the Vita's 960 × 544 resolution. The stream
 add-ons shown are local test fixtures.</sub>
@@ -132,7 +143,7 @@ files that aren't UTF-8.
 | ○ | Back | Hide controls, then exit |
 | Right stick | | Up / down: volume · left / right: brightness |
 | □ | Save to / remove from Library | Play / pause |
-| △ | Options | Audio boost (or play the next episode near the end) |
+| △ | Options (on Home: switch All / Movies / Series) | Audio boost (or play the next episode near the end) |
 | L / R | Switch tabs, add-ons or seasons | Skip back / forward (10 s by default) |
 | D-pad / stick | Move | Move between seek bar, controls and options |
 | Touch | Tap, swipe, drag to scroll | Tap to show or hide, double-tap a side to seek |
@@ -176,7 +187,7 @@ sh tests/run_tests.sh
 ```
 src/            app shell, screens (scr_*.c), image cache, video player
 src/core/       platform-independent engine: add-ons, sync, storage, reader, subtitles
-src/platform/   networking for the Vita (SceHttp) and desktop (libcurl)
+src/platform/   networking for the Vita (libcurl + mbedTLS, SceHttp fallback) and desktop (libcurl)
 deps/           Astro UI kit and libwebp (git submodules)
 sce_sys/        LiveArea assets
 tests/          host-side engine tests and fixtures
@@ -220,6 +231,8 @@ VitaNuvio stands on the work of many people:
 - **[SDL2](https://www.libsdl.org)** (with the Vita port by its contributors), **SDL2_ttf**,
   **FreeType**, **HarfBuzz**, **libpng**, **libjpeg-turbo** and **zlib**.
 - **[libwebp](https://chromium.googlesource.com/webm/libwebp)** by Google: WebP artwork decoding.
+- **[curl](https://curl.se)** and **[Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/)**: secure connections
+  to Nuvio and add-ons on every firmware, plus **[Zstandard](https://facebook.github.io/zstd/)**.
 - **[stb_image](https://github.com/nothings/stb)** by Sean Barrett, and
   **[NanoSVG](https://github.com/memononen/nanosvg)** by Mikko Mononen.
 - **[QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library)** by Project Nayuki.

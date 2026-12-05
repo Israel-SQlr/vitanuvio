@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { P_ACCOUNT, P_ADDONS, P_COLLECTIONS, P_COLLECTION, P_FOLDER, P_HOME, P_PLAYER, P_APPEARANCE, P_ABOUT, P_CREDITS, P_UPDATES, P_DONATE, P_QR };
+enum { P_ACCOUNT, P_ADDONS, P_COLLECTIONS, P_COLLECTION, P_FOLDER, P_HOME, P_PLAYER, P_APPEARANCE, P_ABOUT, P_CREDITS, P_UPDATES, P_DONATE, P_QR, P_LAYOUT };
 enum { DLG_NONE, DLG_SIGNOUT, DLG_REMOVE_ADDON, DLG_DELETE_COLL, DLG_DELETE_FOLDER, DLG_INSTALL };
 
 typedef struct {
@@ -485,30 +485,34 @@ static void frame_home(Page *p) {
     page_frame_begin(p, "Home screen", "Choose and order the rows");
     bool input = page_input(p);
     if (p->ncats == 0) p->ncats = vn_home_catalogs(p->cats, MAX_HOME_CATS);
-    int n = 3 + p->ncats;
+    int n = 4 + p->ncats;
     AsRowSpec *rows = calloc((size_t)n, sizeof(AsRowSpec));
     char (*lab)[160] = calloc((size_t)n, sizeof *lab);
     if (!rows || !lab) { free(rows); free(lab); return; }
-    rows[0] = (AsRowSpec){ as_icon_clock, "Continue Watching", NULL, NULL, AS_ACC_TOGGLE };
-    rows[0].on = vn_setting_on("home.cw", 1);
-    rows[1] = (AsRowSpec){ as_icon_heart, "Library", NULL, NULL, AS_ACC_TOGGLE };
-    rows[1].on = vn_setting_on("home.mylist", 1);
-    rows[2] = (AsRowSpec){ as_icon_folder, "Collections", NULL, NULL, AS_ACC_TOGGLE };
-    rows[2].on = vn_setting_on("home.collections", 1);
+    char lay[160];
+    snprintf(lay, sizeof lay, "%s  \xC2\xB7  %s", vn_home_layout_name(vn_home_layout()), vn_home_layout_blurb(vn_home_layout()));
+    rows[0] = (AsRowSpec){ as_icon_home, "Layout", lay, NULL, AS_ACC_CHEVRON };
+    rows[1] = (AsRowSpec){ as_icon_clock, "Continue Watching", NULL, NULL, AS_ACC_TOGGLE };
+    rows[1].on = vn_setting_on("home.cw", 1);
+    rows[2] = (AsRowSpec){ as_icon_heart, "Library", NULL, NULL, AS_ACC_TOGGLE };
+    rows[2].on = vn_setting_on("home.mylist", 1);
+    rows[3] = (AsRowSpec){ as_icon_folder, "Collections", NULL, NULL, AS_ACC_TOGGLE };
+    rows[3].on = vn_setting_on("home.collections", 1);
     for (int i = 0; i < p->ncats; i++) {
         HomeCat *h = &p->cats[i];
-        snprintf(lab[i + 3], sizeof lab[0], "%s  \xC2\xB7  %s", h->c->name ? h->c->name : h->c->id, vn_type_label(h->c->type));
-        rows[i + 3] = (AsRowSpec){ as_icon_grid, lab[i + 3], h->a->name, NULL, AS_ACC_TOGGLE };
-        rows[i + 3].on = h->visible;
+        snprintf(lab[i + 4], sizeof lab[0], "%s  \xC2\xB7  %s", h->c->name ? h->c->name : h->c->id, vn_type_label(h->c->type));
+        rows[i + 4] = (AsRowSpec){ as_icon_grid, lab[i + 4], h->a->name, NULL, AS_ACC_TOGGLE };
+        rows[i + 4].on = h->visible;
     }
     int r = vn_list(as_id("vn.home.rows"), as_frame_body(), rows, n, &p->list, input, NULL);
     free(rows);
     free(lab);
     static const char *const K[] = { "home.cw", "home.mylist", "home.collections" };
-    if (r >= 0 && r < 3) { settings_set(K[r], vn_setting_on(K[r], 1) ? "0" : "1"); g_addons_version++; }
-    else if (r >= 3) { p->cats[r - 3].visible = !p->cats[r - 3].visible; vn_home_save(p->cats, p->ncats); }
+    if (r == 0) vn_push(page_create(P_LAYOUT));
+    else if (r >= 1 && r < 4) { settings_set(K[r - 1], vn_setting_on(K[r - 1], 1) ? "0" : "1"); g_addons_version++; }
+    else if (r >= 4) { p->cats[r - 4].visible = !p->cats[r - 4].visible; vn_home_save(p->cats, p->ncats); }
     /* L / R move the focused catalog row */
-    int i = p->list.index - 3;
+    int i = p->list.index - 4;
     if (input && i >= 0 && i < p->ncats) {
         int d = as_nav(AS_L) ? -1 : as_nav(AS_R) ? 1 : 0;
         if (d && i + d >= 0 && i + d < p->ncats) {
@@ -521,9 +525,106 @@ static void frame_home(Page *p) {
     AsHint h[4];
     int nh = 0;
     if (i >= 0) h[nh++] = (AsHint){ AS_L, AS_R, "Move row" };
-    h[nh++] = (AsHint){ AS_CONFIRM, 0, "Show / hide" };
+    h[nh++] = (AsHint){ AS_CONFIRM, 0, p->list.index == 0 ? "Choose" : "Show / hide" };
     h[nh++] = (AsHint){ AS_BACK, 0, "Back" };
     as_hints(as_frame_hints(), h, nh);
+}
+
+/* ------------------------------------------------------------------ home layout picker
+ * One card per layout, each with a little sketch of what Home looks like in it. */
+
+static void sketch_posters(float x, float y, float w, float h, float gap, float right, AsColor c, int focus_first) {
+    for (int i = 0; x + w <= right; i++, x += w + gap)
+        as_fill(as_rect(x, y, w, h), 2, i == 0 && focus_first ? TH->accent : c);
+}
+
+static void layout_sketch(int kind, AsRect r) {
+    AsColor art = as_alpha(TH->accent, 0.35f), card = TH->surface2, line = TH->text3, text = TH->text2;
+    as_fill(r, AS_R_MD, TH->surface1);
+    as_clip_push(r);
+    float x = r.x + 8, right = as_right(r) - 4;
+    switch (kind) {
+    case 0:   /* Cinema */
+        as_fill_4(as_rect(r.x + r.w * 0.4f, r.y, r.w * 0.6f, r.h * 0.48f), 0, as_alpha(art, 0), art, as_alpha(art, 0), as_alpha(art, 0.1f));
+        as_fill(as_rect(x, r.y + 10, r.w * 0.4f, 8), 3, text);
+        as_fill(as_rect(x, r.y + 22, r.w * 0.3f, 4), 2, line);
+        as_fill(as_rect(x, r.y + 30, r.w * 0.45f, 4), 2, line);
+        sketch_posters(x, r.y + r.h * 0.52f, 16, 24, 4, right, card, 1);
+        sketch_posters(x, r.y + r.h * 0.52f + 30, 16, 24, 4, right, card, 0);
+        break;
+    case 1:   /* Showcase */
+        as_fill_v(r, AS_R_MD, art, as_alpha(art, 0.15f));
+        as_fill(as_rect(x, r.y + r.h * 0.42f, r.w * 0.45f, 10), 3, text);
+        as_fill(as_rect(x, r.y + r.h * 0.42f + 14, r.w * 0.35f, 4), 2, line);
+        sketch_posters(x, as_bottom(r) - 30, 14, 21, 4, right, card, 1);
+        break;
+    case 2:   /* Wide */
+        as_fill_4(as_rect(r.x + r.w * 0.4f, r.y, r.w * 0.6f, r.h * 0.48f), 0, as_alpha(art, 0), art, as_alpha(art, 0), as_alpha(art, 0.1f));
+        as_fill(as_rect(x, r.y + 10, r.w * 0.4f, 8), 3, text);
+        as_fill(as_rect(x, r.y + 22, r.w * 0.3f, 4), 2, line);
+        sketch_posters(x, r.y + r.h * 0.52f, 40, 22, 4, right, card, 1);
+        sketch_posters(x, r.y + r.h * 0.52f + 28, 40, 22, 4, right, card, 0);
+        break;
+    case 3:   /* Compact */
+        as_fill(as_rect(x, r.y + 8, r.w * 0.35f, 6), 3, text);
+        for (int k = 0; k < 4; k++) sketch_posters(x, r.y + 20 + k * 21, 11, 17, 3, right, card, k == 0);
+        break;
+    default:  /* Poster wall */
+        as_fill(as_rect(x, r.y + 7, r.w * 0.3f, 8), 4, TH->accent);
+        for (int k = 0; k < 3; k++) sketch_posters(x, r.y + 22 + k * 30, 14, 24, 4, right, card, k == 0);
+        break;
+    }
+    as_clip_pop();
+}
+
+static void frame_layout(Page *p) {
+    page_frame_begin(p, "Home layout", "How the Home tab looks");
+    bool input = page_input(p);
+    int n = vn_home_layout_count(), cur = vn_home_layout();
+    if (p->list.count != n) as_list_set(&p->list, n, cur);
+    int pick = -1;
+    if (input) {
+        if (as_nav(AS_LEFT) && p->list.index > 0) p->list.index--;
+        if (as_nav(AS_RIGHT) && p->list.index < n - 1) p->list.index++;
+        if (as_nav(AS_UP) && p->list.index >= 3) p->list.index -= 3;
+        if (as_nav(AS_DOWN) && p->list.index + 3 < n) p->list.index += 3;
+        if (as_pressed(AS_CONFIRM)) pick = p->list.index;
+    }
+    /* 3 + 2 cards */
+    AsRect body = as_frame_body();
+    const float gap = AS_U(2), cw = (body.w - 2 * gap) / 3, sh = 104, ch = sh + AS_U(2) + 24 + 48 + AS_U(1);
+    for (int i = 0; i < n; i++) {
+        int row = i / 3, col = i % 3;
+        float rowx = body.x + (row == 1 ? (cw + gap) / 2 : 0);
+        AsRect c = as_rect(rowx + col * (cw + gap), body.y + row * (ch + gap), cw, ch);
+        AsId id = as_idx(as_id("vn.set.layout"), i);
+        AsGesture g = as_touch_item(id, c, 0);
+        bool focused = i == p->list.index;
+        float f = as_focus_anim(id, focused);
+        as_surface(c, AS_R_LG, AS_RAISED, f);
+        AsRect sk = as_rect(c.x + AS_U(1), c.y + AS_U(1), c.w - AS_U(2), sh);
+        layout_sketch(i, sk);
+        float ty = as_bottom(sk) + AS_U(1);
+        as_txt(AS_T_LABEL, vn_home_layout_name(i), c.x + AS_U(1), ty, focused ? TH->text : TH->text2, AS_AL_LEFT);
+        if (i == cur) {   /* badge in the sketch's corner */
+            float bw = as_chip_w("In use");
+            as_chip(as_idx(id, 1), as_rect(as_right(sk) - AS_U(1) - bw, sk.y + AS_U(1), bw, AS_H_CHIP), "In use", true, false);
+        }
+        as_txt_wrap(AS_T_META, vn_home_layout_blurb(i), c.x + AS_U(1), ty + 24, c.w - AS_U(2), TH->text3, AS_AL_LEFT, 2);
+        as_focus_ring(c, AS_R_LG, f);
+        if (g == AS_G_TAP) { if (focused) pick = i; else p->list.index = i; }
+    }
+    if (pick >= 0 && pick != cur) {
+        char v[8];
+        snprintf(v, sizeof v, "%d", pick);
+        settings_set("home.layout", v);
+        char msg[96];
+        snprintf(msg, sizeof msg, "Home now uses the %s layout", vn_home_layout_name(pick));
+        vn_toast_ok(msg);
+    }
+    if (input && as_pressed(AS_BACK)) vn_pop();
+    AsHint h[] = { { AS_LEFT, AS_RIGHT, "Move" }, { AS_CONFIRM, 0, "Use this layout" }, { AS_BACK, 0, "Back" } };
+    as_hints(as_frame_hints(), h, 3);
 }
 
 /* ------------------------------------------------------------------ player settings */
@@ -768,6 +869,58 @@ static void frame_qr(Page *p) {
 
 static void fmt_mb(char *out, size_t n, long bytes) { snprintf(out, n, "%.1f MB", bytes / 1048576.0); }
 
+/* Release notes (GitHub markdown) as headings and bullet points, as far as they fit. */
+static void clean_md(const char *in, size_t n, char *out, size_t on) {
+    size_t o = 0;
+    for (size_t i = 0; i < n && o + 1 < on; i++) {
+        char c = in[i];
+        if (c == '*' || c == '`' || (c == '_' && (i == 0 || in[i - 1] == ' ' || i + 1 == n || in[i + 1] == ' '))) continue;
+        if (c == '[') continue;                                   /* [text](url) -> text */
+        if (c == ']' && i + 1 < n && in[i + 1] == '(') { while (i < n && in[i] != ')') i++; continue; }
+        if (c == '\r') continue;
+        out[o++] = c;
+    }
+    out[o] = 0;
+}
+
+static void draw_notes(const char *notes, float x, float y, float w, float bottom) {
+    const char *p = notes;
+    bool first = true;
+    while (*p && y < bottom - as_txt_h(AS_T_META)) {
+        const char *e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        const char *l = p;
+        p = e ? e + 1 : p + n;
+        int indent = 0;
+        while (n && (*l == ' ' || *l == '\t')) { indent++; l++; n--; }
+        if (!n || (n >= 2 && l[0] == '!' && l[1] == '[') || (n >= 3 && !strncmp(l, "---", 3))) continue;
+        if (*l == '>') { l++; n--; while (n && *l == ' ') { l++; n--; } }
+        char text[600];
+        if (*l == '#') {   /* heading */
+            while (n && *l == '#') { l++; n--; }
+            while (n && *l == ' ') { l++; n--; }
+            clean_md(l, n, text, sizeof text);
+            if (!first) y += AS_HALF;
+            as_txt_fit(AS_T_LABEL, text, x, y, w, TH->text, AS_AL_LEFT);
+            y += as_txt_h(AS_T_LABEL);
+        } else if ((*l == '-' || *l == '*' || *l == '+') && n > 1 && l[1] == ' ') {   /* bullet */
+            l += 2; n -= 2;
+            clean_md(l, n, text, sizeof text);
+            float ix = x + (indent >= 2 ? AS_U(3) : 0);
+            as_txt(AS_T_META, "\xE2\x80\xA2", ix + AS_HALF, y, TH->accent_text, AS_AL_LEFT);
+            int lines_left = (int)((bottom - y) / as_txt_h(AS_T_META));
+            if (lines_left < 1) break;
+            y += as_txt_wrap(AS_T_META, text, ix + AS_U(2), y, w - (ix - x) - AS_U(2), TH->text2, AS_AL_LEFT, lines_left < 3 ? lines_left : 3);
+        } else {
+            clean_md(l, n, text, sizeof text);
+            int lines_left = (int)((bottom - y) / as_txt_h(AS_T_META));
+            if (lines_left < 1) break;
+            y += as_txt_wrap(AS_T_META, text, x, y, w, TH->text2, AS_AL_LEFT, lines_left < 3 ? lines_left : 3);
+        }
+        first = false;
+    }
+}
+
 static void frame_updates(Page *p) {
     page_frame_begin(p, "Updates", NULL);
     bool input = page_input(p);
@@ -792,18 +945,9 @@ static void frame_updates(Page *p) {
     else if ((st == UP_FAILED || st == UP_DL_FAILED) && up_message()[0])
         as_txt_wrap(AS_T_CALLOUT, up_message(), left.x, y, left.w, TH->danger, AS_AL_LEFT, 3);
     else if (up_notes()[0] && (st == UP_AVAILABLE || st == UP_DOWNLOADING || st == UP_READY)) {
-        /* release notes without markdown markup, first lines only */
-        char notes[1600];
-        int o = 0;
-        for (const char *c = up_notes(); *c && o < (int)sizeof notes - 4; c++) {
-            if (*c == '*' || *c == '#' || *c == '`' || *c == '\r') continue;
-            if (*c == '!' && c[1] == '[') { while (*c && *c != '\n') c++; if (!*c) break; continue; }   /* images */
-            notes[o++] = *c == '\n' ? ' ' : *c;
-        }
-        notes[o] = 0;
         as_txt(AS_T_LABEL, "What's new", left.x, y, TH->text, AS_AL_LEFT);
         y += as_txt_h(AS_T_LABEL) + AS_HALF;
-        as_txt_wrap(AS_T_META, notes, left.x, y, left.w, TH->text2, AS_AL_LEFT, 9);
+        draw_notes(up_notes(), left.x, y, left.w, as_bottom(left));
     }
 
     /* actions */
@@ -839,7 +983,7 @@ static void frame_updates(Page *p) {
     float open = as_spring(as_id("vn.up.dlg"), p->dlg == DLG_INSTALL ? 1.f : 0.f, AS_SPRING_GLIDE);
     if (open > 0.01f) {
         char b[300];
-        snprintf(b, sizeof b, "VitaNuvio closes and VitaShell opens. Go to ux0:, select VitaNuvio-update.vpk and press Cross to install. Your settings and lists are kept.");
+        snprintf(b, sizeof b, "VitaNuvio closes and VitaShell opens. Go to ux0: \xE2\x80\xBA data, select VitaNuvio-update.vpk and press Cross to install. Your settings and lists are kept.");
         AsDialog d = { "Install the update?", b, "Not now", "Open VitaShell", false, p->dlg_focus };
         int res = -1;
         bool fresh = p->dlg == DLG_INSTALL && !p->dlg_shown;
@@ -931,6 +1075,7 @@ static void page_frame(VnScreen *s) {
     case P_UPDATES: frame_updates(p); break;
     case P_DONATE: frame_donate(p); break;
     case P_QR: frame_qr(p); break;
+    case P_LAYOUT: frame_layout(p); break;
     }
 }
 

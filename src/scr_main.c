@@ -16,10 +16,39 @@
 #include <strings.h>
 
 #define MAX_ROWS   40
-#define POSTER_W   104
-#define POSTER_H   156                          /* 2:3 */
+
+/* Home layouts (Settings > Home screen > Layout). Search always uses Cinema's sizes. */
+typedef struct {
+    const char *name, *blurb;
+    float pw, ph;           /* card size */
+    int wide;               /* landscape cards cut from the backdrop art */
+    int captions;           /* title + year under each card */
+    float hero;             /* height of the text area above the rows */
+    int full_art;           /* the backdrop fills the whole screen */
+    int one_row;            /* only the focused row, at the foot of the screen */
+    int wall;               /* one row at a time as a full poster grid */
+} Layout;
+
+static const Layout LAYOUTS[] = {
+    { "Cinema", "The focused title's art and synopsis above rows of posters", 104, 156, 0, 1, AS_U(16), 0, 0, 0 },
+    { "Showcase", "Full-screen artwork with one row of posters along the bottom", 96, 144, 0, 0, 0, 1, 1, 0 },
+    { "Wide", "Landscape backdrop cards, like a TV streaming app", 192, 108, 1, 1, AS_U(16), 0, 0, 0 },
+    { "Compact", "Small posters and a slim title bar: more rows on screen", 80, 120, 0, 0, AS_U(7), 0, 0, 0 },
+    { "Poster wall", "Pick a row, then browse all of it as a grid of posters", 104, 156, 0, 1, 0, 0, 0, 1 },
+};
+#define NLAYOUTS ((int)AS_LEN(LAYOUTS))
+static const Layout *L = &LAYOUTS[0];
+
+int vn_home_layout(void) { const char *v = settings_get("home.layout"); return v ? AS_CLAMP(atoi(v), 0, NLAYOUTS - 1) : 0; }
+int vn_home_layout_count(void) { return NLAYOUTS; }
+const char *vn_home_layout_name(int i) { return LAYOUTS[AS_CLAMP(i, 0, NLAYOUTS - 1)].name; }
+const char *vn_home_layout_blurb(int i) { return LAYOUTS[AS_CLAMP(i, 0, NLAYOUTS - 1)].blurb; }
+
+#define POSTER_W   (L->pw)
+#define POSTER_H   (L->ph)
 #define POSTER_GAP AS_U(3)
-#define COVER_H    (POSTER_H + AS_U(1) + 24 + 20)
+#define CAPTION_H  (L->captions ? AS_U(1) + 24 + 20 : AS_U(2))
+#define COVER_H    (POSTER_H + CAPTION_H)
 #define ROW_H      (AS_U(4) + AS_U(1) + COVER_H + AS_U(3))
 #define SHELF_VIS  (896.0f / (POSTER_W + POSTER_GAP))
 
@@ -40,6 +69,7 @@ typedef struct {
     AsList shelf;
     char coll_id[128];      /* ROWK_COLLECTION: items are its folders (MetaPreview.id = folder id) */
     int shape;              /* 0 poster, 1 landscape, 2 square */
+    char type[24];          /* ROWK_CATALOG: the catalog's content type */
 } Row;
 
 typedef struct {
@@ -50,6 +80,7 @@ typedef struct {
     int generation;
     char *query;
     AsId id;
+    char type[24];          /* Home type tab: "" all, else only rows of this type */
 } Feed;
 
 enum { DLG_NONE, DLG_QUIT, DLG_UPDATE };
@@ -82,6 +113,8 @@ typedef struct {
     int search_zone;        /* 0 field, 1 rows */
     /* hero cross-fade */
     char hero_key[256];
+    int home_zone;          /* 0 type tabs, 1 rows (Poster wall: 1 row picker, 2 grid) */
+    AsGrid wall;
     /* Library */
     AsGrid grid;
     int lib_tab;            /* 0 all, then one per content type */
@@ -159,6 +192,9 @@ static void catalog_done(void *ud) {
     free(j);
 }
 
+static const char *g_row_type;   /* Home's type tab, for the Continue Watching and Library rows */
+static int type_ok(const char *t) { return !g_row_type || !*g_row_type || (t && !strcmp(t, g_row_type)); }
+
 static void build_continue_row(Row *r) {
     const Progress *items[20];
     int n = progress_continue_list(items, 20);
@@ -172,18 +208,20 @@ static void build_continue_row(Row *r) {
     r->fracs = calloc((size_t)n, sizeof(float));
     if (!r->list.items || !r->labels || !r->fracs) return;
     for (int i = 0; i < n; i++) {
-        MetaPreview *p = &r->list.items[i];
+        if (!type_ok(items[i]->type)) continue;
+        MetaPreview *p = &r->list.items[r->list.count];
+        int j = r->list.count;
         p->id = xstrdup(items[i]->meta_id);
         p->type = xstrdup(items[i]->type);
         p->name = xstrdup(items[i]->name);
         p->poster = xstrdup(items[i]->poster);
-        if (items[i]->next_up && items[i]->episode_label) r->labels[i] = str_printf("Up next %s", items[i]->episode_label);
-        else if (items[i]->episode_label) r->labels[i] = xstrdup(items[i]->episode_label);
+        if (items[i]->next_up && items[i]->episode_label) r->labels[j] = str_printf("Up next %s", items[i]->episode_label);
+        else if (items[i]->episode_label) r->labels[j] = xstrdup(items[i]->episode_label);
         else {
             uint64_t left = items[i]->duration_ms > items[i]->position_ms ? items[i]->duration_ms - items[i]->position_ms : 0;
-            r->labels[i] = str_printf("%d min left", (int)(left / 60000));
+            r->labels[j] = str_printf("%d min left", (int)(left / 60000));
         }
-        r->fracs[i] = items[i]->duration_ms ? (float)items[i]->position_ms / (float)items[i]->duration_ms : 0.0f;
+        r->fracs[j] = items[i]->duration_ms ? (float)items[i]->position_ms / (float)items[i]->duration_ms : 0.0f;
         r->list.count++;
     }
     as_list_set(&r->shelf, r->list.count, 0);
@@ -200,11 +238,14 @@ static void build_library_row(Row *r) {
     r->list.items = calloc((size_t)n, sizeof(MetaPreview));
     if (!r->list.items) return;
     for (int i = 0; i < n; i++) {
-        MetaPreview *p = &r->list.items[i];
+        if (!type_ok(items[i]->type)) continue;
+        MetaPreview *p = &r->list.items[r->list.count];
         p->id = xstrdup(items[i]->id);
         p->type = xstrdup(items[i]->type);
         p->name = xstrdup(items[i]->name);
         p->poster = xstrdup(items[i]->poster);
+        p->background = xstrdup(items[i]->meta.background);
+        p->description = xstrdup(items[i]->meta.description);
         r->list.count++;
     }
     as_list_set(&r->shelf, r->list.count, 0);
@@ -287,6 +328,7 @@ static void feed_build(Main *m, Feed *f) {
             if (f->query) r->title = str_printf("%s  \xC2\xB7  %s", vn_type_label(cat->type), ad->name ? ad->name : "");
             else r->title = str_printf("%s  \xC2\xB7  %s", cat->name ? cat->name : cat->id, vn_type_label(cat->type));
             r->state = ROW_LOADING;
+            snprintf(r->type, sizeof r->type, "%s", cat->type ? cat->type : "");
             CatalogJob *j = calloc(1, sizeof(CatalogJob));
             if (!j) { free_row(r); continue; }
             j->m = m;
@@ -338,8 +380,12 @@ static void refresh_local_rows(Main *m) {
 /* rows worth showing: loading (skeleton) or with items */
 static int feed_visible(Feed *f, int *vis) {
     int n = 0;
-    for (int i = 0; i < f->nrows; i++)
-        if (f->rows[i].state == ROW_LOADING || f->rows[i].list.count > 0) vis[n++] = i;
+    for (int i = 0; i < f->nrows; i++) {
+        Row *r = &f->rows[i];
+        if (f->type[0] && r->kind == ROWK_COLLECTION) continue;   /* folders mix types */
+        if (f->type[0] && r->kind == ROWK_CATALOG && strcmp(r->type, f->type)) continue;
+        if (r->state == ROW_LOADING || r->list.count > 0) vis[n++] = i;
+    }
     return n;
 }
 
@@ -385,10 +431,13 @@ static AsGesture poster_item(int i, AsRect r, bool focused, void *user) {
     MetaPreview *p = &row->list.items[i];
     const char *meta = row->labels && row->labels[i] ? row->labels[i] : row->years && row->years[i] ? row->years[i] :
                        row->kind == ROWK_COLLECTION ? NULL : vn_type_label(p->type);
-    int w = POSTER_W, h = POSTER_H;
+    int w = (int)POSTER_W, h = (int)POSTER_H;
+    const char *url = p->poster;
     if (row->kind == ROWK_COLLECTION && row->shape == 1) { w = 192; h = 108; }
     else if (row->kind == ROWK_COLLECTION && row->shape == 2) { w = 144; h = 144; }
-    AsArt a = vn_cover_art(p->poster, w, h, p->name, meta);
+    else if (L->wide && p->background && *p->background) url = p->background;
+    AsArt a = vn_cover_art(url, w, h, p->name, meta);
+    if (!L->captions) { a.meta = NULL; if (a.image) a.title = NULL; }   /* the hero names the focused one */
     if (row->kind == ROWK_COLLECTION) a.mark = as_icon_folder;
     if (row->fracs && row->fracs[i] > 0.01f) a.progress = row->fracs[i];
     return as_cover(as_idx(c->id, i), r, (float)w / h, &a, focused);
@@ -400,7 +449,7 @@ static void skeleton_row(AsRect r) {
         memset(&a, 0, sizeof(a));
         a.quiet = true;
         as_art(as_rect(x, r.y, POSTER_W, POSTER_H), AS_R_MD, &a);
-        as_fill(as_rect(x, r.y + POSTER_H + AS_U(1) + 8, POSTER_W * 0.7f, 8), 4, TH->surface1);
+        if (L->captions) as_fill(as_rect(x, r.y + POSTER_H + AS_U(1) + 8, POSTER_W * 0.7f, 8), 4, TH->surface1);
     }
 }
 
@@ -471,7 +520,7 @@ static void feed_draw(Feed *f, AsRect area, bool focused) {
 }
 
 /* The focused title's art behind the top of the screen, fading into the room. */
-static void hero_backdrop(Main *m, const MetaPreview *p) {
+static void hero_backdrop(Main *m, const MetaPreview *p, int full, float strength) {
     if (!p) { m->hero_key[0] = 0; return; }
     const char *url = p->background && *p->background ? p->background : p->poster;
     AsId fid = as_id("vn.hero.fade");
@@ -480,10 +529,17 @@ static void hero_backdrop(Main *m, const MetaPreview *p) {
     if (strcmp(key, m->hero_key)) { snprintf(m->hero_key, sizeof(m->hero_key), "%s", key); as_spring_set(fid, 0); }
     const AsImage *img = img_get(url, 640);
     float k = as_spring(fid, img ? 1.f : 0.f, AS_SPRING_GLIDE);
-    if (img) {
+    if (img && full) {   /* Showcase: the art fills the screen, darkened where the text and row sit */
+        as_ambient(as_image_color(img));
+        vn_image_cover(img, as_screen(), strength * k);
+        AsColor g0 = TH->bg_top, g1 = TH->bg_bottom;
+        as_fill_4(as_rect(0, 0, 560, AS_SCREEN_H), 0, as_alpha(g0, 0.92f), as_alpha(g0, 0), as_alpha(g1, 0.92f), as_alpha(g1, 0));
+        as_fill_v(as_rect(0, AS_SCREEN_H - 300, AS_SCREEN_W, 300), 0, as_alpha(g1, 0), as_alpha(g1, 0.96f));
+        as_fill_v(as_rect(0, 0, AS_SCREEN_W, 96), 0, as_alpha(g0, 0.85f), as_alpha(g0, 0));
+    } else if (img) {
         as_ambient(as_image_color(img));
         AsRect hr = as_rect(320, 0, AS_SCREEN_W - 320, 360);
-        vn_image_cover(img, hr, 0.85f * k);
+        vn_image_cover(img, hr, strength * k);
         /* fade to the room on the left and at the foot so text stays readable */
         AsColor g0 = as_mix(TH->bg_top, TH->bg_bottom, 0.0f), g1 = as_mix(TH->bg_top, TH->bg_bottom, 0.66f);
         as_fill_4(as_rect(320, 0, 280, 360), 0, g0, as_alpha(g0, 0), as_mix(g0, g1, 1.f), as_alpha(g1, 0));
@@ -514,18 +570,198 @@ static void hero_text(const MetaPreview *p, AsRect r) {
 
 /* ------------------------------------------------------------------ tabs */
 
+/* Compact: one slim line with the focused title, then its facts */
+static void hero_line(const MetaPreview *p, AsRect r) {
+    if (!p) return;
+    as_txt_fit(AS_T_HEADING, p->name ? p->name : "", r.x, r.y, r.w, TH->text, AS_AL_LEFT);
+    char meta[200];
+    int n = snprintf(meta, sizeof meta, "%s", p->type && !strcmp(p->type, "folder") ? "Collection folder" :
+                     p->type && !strcmp(p->type, "series") ? "Series" : p->type && !strcmp(p->type, "movie") ? "Movie" : vn_type_label(p->type));
+    if (p->release && *p->release && n < (int)sizeof meta) n += snprintf(meta + n, sizeof meta - n, "  \xC2\xB7  %.4s", p->release);
+    if (p->rating > 0 && n < (int)sizeof meta) n += snprintf(meta + n, sizeof meta - n, "  \xC2\xB7  %.1f", p->rating);
+    if (p->genres && *p->genres && n < (int)sizeof meta) snprintf(meta + n, sizeof meta - n, "  \xC2\xB7  %s", p->genres);
+    as_txt_fit(AS_T_META, meta, r.x, r.y + as_txt_h(AS_T_HEADING), r.w, TH->text2, AS_AL_LEFT);
+}
+
+/* ------------------------------------------------------------------ home type tabs
+ * All · Movies · Series (and any other type the catalogs have), as in the Nuvio app. */
+
+#define MAX_HTYPES 8
+
+static int home_types(Feed *f, const char **out) {
+    static const char *const PREF[] = { "movie", "series" };
+    int n = 0;
+    for (int k = 0; k < 2; k++)
+        for (int i = 0; i < f->nrows; i++)
+            if (f->rows[i].kind == ROWK_CATALOG && !strcmp(f->rows[i].type, PREF[k])) { out[n++] = PREF[k]; break; }
+    for (int i = 0; i < f->nrows && n < MAX_HTYPES; i++) {
+        Row *r = &f->rows[i];
+        if (r->kind != ROWK_CATALOG || !r->type[0]) continue;
+        int dup = 0;
+        for (int k = 0; k < n; k++) if (!strcmp(out[k], r->type)) dup = 1;
+        if (!dup) out[n++] = r->type;
+    }
+    return n;
+}
+
+static int home_type_index(Feed *f, const char **types, int nt) {
+    for (int k = 0; k < nt; k++) if (!strcmp(types[k], f->type)) return k + 1;
+    return 0;
+}
+
+static void set_home_type(Main *m, const char *t) {
+    Feed *f = &m->home;
+    if (!t) t = "";
+    if (!strcmp(f->type, t)) return;
+    snprintf(f->type, sizeof f->type, "%s", t);
+    settings_set("home.type", f->type);
+    refresh_local_rows(m);   /* Continue Watching and Library keep only this type */
+    f->cur = 0;
+    f->vtarget = 0;
+    as_spring_set(as_idx(as_idx(f->id, 9999), 0x5c), 0);
+    memset(&m->wall, 0, sizeof m->wall);
+}
+
+/* the chips, right-aligned at (right, y); returns their left edge */
+static float home_tabs_draw(Main *m, const char **types, int nt, float right, float y, bool focused) {
+    const char *lab[MAX_HTYPES + 1];
+    float w[MAX_HTYPES + 1], total = 0;
+    for (int k = 0; k <= nt; k++) {
+        lab[k] = k ? vn_type_label(types[k - 1]) : "All";
+        w[k] = as_chip_w(lab[k]);
+        total += w[k] + (k ? AS_U(1) : 0);
+    }
+    int cur = home_type_index(&m->home, types, nt);
+    float x = right - total;
+    for (int k = 0; k <= nt; k++) {
+        if (as_chip(as_idx(as_id("vn.home.type"), k), as_rect(x, y, w[k], AS_H_CHIP), lab[k], k == cur, focused && k == cur) == AS_G_TAP) {
+            set_home_type(m, k ? types[k - 1] : "");
+            m->home_zone = 0;
+        }
+        x += w[k] + AS_U(1);
+    }
+    return right - total;
+}
+
+/* type-tab input; returns true while the tabs have focus (the rows then get no input) */
+static bool home_tabs_input(Main *m, const char **types, int nt) {
+    if (nt < 2) { if (m->home_zone == 0) m->home_zone = 1; return false; }
+    int cur = home_type_index(&m->home, types, nt);
+    if (as_pressed(AS_TRIANGLE)) {   /* cycle from anywhere on Home */
+        cur = (cur + 1) % (nt + 1);
+        set_home_type(m, cur ? types[cur - 1] : "");
+    }
+    if (m->home_zone != 0) return false;
+    if (as_nav(AS_LEFT) && cur > 0) set_home_type(m, cur - 1 ? types[cur - 2] : "");
+    if (as_nav(AS_RIGHT) && cur < nt) set_home_type(m, types[cur]);
+    if (as_nav(AS_DOWN) || as_pressed(AS_CONFIRM)) { m->home_zone = 1; as_input_consume(); }
+    return true;
+}
+
+/* ------------------------------------------------------------------ home layouts */
+
+/* Poster wall: a row picker on top, the whole row as a poster grid below */
+static void home_wall(Main *m, bool input, const char **types, int nt, AsRect body) {
+    Feed *f = &m->home;
+    const int cols = 8;
+    int vis[MAX_ROWS], nvis = feed_visible(f, vis);
+    f->cur = nvis ? AS_CLAMP(f->cur, 0, nvis - 1) : 0;
+    Row *r = nvis ? &f->rows[vis[f->cur]] : NULL;
+    if (input && m->home_zone == 1) {
+        int d = as_nav(AS_LEFT) ? -1 : as_nav(AS_RIGHT) ? 1 : 0;
+        if (d && nvis) { f->cur = (f->cur + d + nvis) % nvis; memset(&m->wall, 0, sizeof m->wall); r = &f->rows[vis[f->cur]]; }
+        if (as_nav(AS_UP) && nt > 1) m->home_zone = 0;
+        else if ((as_nav(AS_DOWN) || as_pressed(AS_CONFIRM)) && r && r->list.count) { m->home_zone = 2; input = false; }
+    } else if (input && m->home_zone == 2) {
+        if (!r || !r->list.count) m->home_zone = 1;
+        else if (as_nav(AS_UP) && m->wall.index < cols) { m->home_zone = 1; input = false; }
+    }
+
+    /* header: < row title >  row 2 of 9  ·  tabs on the right */
+    AsRect hdr = as_cut_top(&body, AS_H_CHIP);
+    as_cut_top(&body, AS_U(2));
+    float tabs_x = nt > 1 ? home_tabs_draw(m, types, nt, as_right(hdr), hdr.y, m->home_zone == 0) : as_right(hdr);
+    if (r) {
+        const char *title = r->title ? r->title : "";
+        float cw = AS_MIN(as_chip_w(title), tabs_x - hdr.x - AS_U(24));
+        AsRect chip = as_rect(hdr.x + AS_U(3), hdr.y, cw, AS_H_CHIP);
+        AsColor ic = m->home_zone == 1 ? TH->text : TH->text3;
+        as_icon_chevron_left(hdr.x + AS_U(1), as_cy(hdr), AS_U(2), ic);
+        if (as_chip(as_id("vn.home.wall.row"), chip, title, true, m->home_zone == 1) == AS_G_TAP && nvis) {
+            f->cur = (f->cur + 1) % nvis;
+            memset(&m->wall, 0, sizeof m->wall);
+            m->home_zone = 1;
+        }
+        as_icon_chevron_right(as_right(chip) + AS_U(2), as_cy(hdr), AS_U(2), ic);
+        char where[64];
+        if (r->list.count) snprintf(where, sizeof where, "Row %d of %d  \xC2\xB7  %d titles", f->cur + 1, nvis, r->list.count);
+        else snprintf(where, sizeof where, "Row %d of %d", f->cur + 1, nvis);
+        as_txt_mid(AS_T_META, where, as_rect(as_right(chip) + AS_U(4), hdr.y, tabs_x - as_right(chip) - AS_U(5), hdr.h), TH->text3, AS_AL_LEFT);
+    }
+    if (!r) {
+        if (g_manifests_pending > 0 || feed_loading(f)) as_spinner(as_cx(body), as_cy(body), AS_U(4), TH->text2);
+        else as_empty(body, as_icon_grid, "Nothing to show yet", "Install an add-on with catalogs in Settings \xE2\x80\xBA Add-ons, or turn rows on in Settings \xE2\x80\xBA Home screen", AS_NO_BTN, NULL);
+        return;
+    }
+    if (r->state == ROW_LOADING) { as_spinner(as_cx(body), body.y + AS_U(10), AS_U(4), TH->text2); return; }
+    int lp = -1;
+    int c = vn_poster_grid(as_idx(as_id("vn.home.wall"), vis[f->cur] + f->generation * 64), body, r->list.items, r->list.count, &m->wall, input && m->home_zone == 2, cols, &lp);
+    g_open_coll = r->coll_id;
+    if (c >= 0) { m->home_zone = 2; open_preview(&r->list.items[c]); }
+    if (lp >= 0) toggle_list(&r->list.items[lp]);
+}
+
 static void tab_home(Main *m, bool input) {
     Feed *f = &m->home;
+    L = &LAYOUTS[vn_home_layout()];
+    const char *types[MAX_HTYPES];
+    int nt = home_types(f, types);
+    /* a saved tab whose type is gone (add-on removed): back to All */
+    if (f->type[0] && f->nrows && g_manifests_pending == 0 && !home_type_index(f, types, nt)) set_home_type(m, "");
+    if (input && home_tabs_input(m, types, nt)) input = false;
+
+    if (L->wall) {
+        if (m->home_zone > 2) m->home_zone = 2;
+        int vis[MAX_ROWS], nvis = feed_visible(f, vis);
+        Row *r = nvis ? &f->rows[vis[AS_CLAMP(f->cur, 0, nvis - 1)]] : NULL;
+        if (r && r->list.count) {   /* soft wash of the focused title's colour */
+            MetaPreview *p = &r->list.items[AS_CLAMP(m->home_zone == 2 ? m->wall.index : 0, 0, r->list.count - 1)];
+            as_ambient(as_art_color(&(AsArt){ .title = p->name }));
+        }
+        home_wall(m, input, types, nt, as_frame_body());
+        return;
+    }
+    if (m->home_zone > 1) m->home_zone = 1;
     int vis[MAX_ROWS], nvis = feed_visible(f, vis);
-    if (input) feed_input(f, nvis, vis);
+    if (input && feed_input(f, nvis, vis) && nt > 1) m->home_zone = 0;
     MetaPreview *p = feed_focused(f);
-    hero_backdrop(m, p);
+    hero_backdrop(m, p, L->full_art, L->full_art ? 0.9f : L->hero < AS_U(10) ? 0.45f : 0.85f);
     AsRect body = as_frame_body();
-    AsRect hero = as_cut_top(&body, AS_U(16));
-    hero_text(p, hero);
+    bool rows_focus = m->home_zone != 0;
+    float tabs_x = as_right(body);
+    if (nt > 1) tabs_x = home_tabs_draw(m, types, nt, as_right(body), body.y, m->home_zone == 0) - AS_U(2);
+
+    if (L->one_row) {   /* Showcase: title and synopsis just above a single row at the foot */
+        AsRect rows = as_rect(body.x, as_bottom(body) - ROW_H, body.w, ROW_H);
+        float th = as_txt_h(AS_T_DISPLAY) + as_txt_h(AS_T_CALLOUT) + AS_HALF + 2 * as_txt_h(AS_T_CALLOUT);
+        hero_text(p, as_rect(body.x, rows.y - th - AS_U(1), AS_MIN(body.w, 600), th));
+        if (nvis) feed_draw(f, rows, rows_focus);
+        else if (g_manifests_pending > 0 || feed_loading(f)) as_spinner(as_cx(body), as_cy(body), AS_U(4), TH->text2);
+        else as_empty(as_frame_body(), as_icon_grid, "Nothing to show yet", "Install an add-on with catalogs in Settings \xE2\x80\xBA Add-ons, or turn rows on in Settings \xE2\x80\xBA Home screen", AS_NO_BTN, NULL);
+        return;
+    }
+    AsRect hero = as_cut_top(&body, L->hero);
+    AsRect name_r = hero;
+    name_r.w = tabs_x - hero.x;   /* keep the title clear of the tabs */
+    if (L->hero < AS_U(10)) hero_line(p, name_r);
+    else {
+        /* the name line is narrowed for the tabs; the rest of the hero keeps its full width */
+        hero_text(p, as_rect(hero.x, hero.y, nt > 1 ? name_r.w : hero.w, hero.h));
+    }
     as_cut_top(&body, AS_U(1));
-    if (nvis) feed_draw(f, body, true);
+    if (nvis) feed_draw(f, body, rows_focus);
     else if (g_manifests_pending > 0 || feed_loading(f)) as_spinner(as_cx(body), as_cy(body), AS_U(4), TH->text2);
+    else if (f->type[0]) as_empty(body, as_icon_grid, "Nothing of this type", "Press Triangle or go up to the tabs to pick another type", AS_NO_BTN, NULL);
     else as_empty(as_frame_body(), as_icon_grid, "Nothing to show yet", "Install an add-on with catalogs in Settings \xE2\x80\xBA Add-ons, or turn rows on in Settings \xE2\x80\xBA Home screen", AS_NO_BTN, NULL);
 }
 
@@ -812,6 +1048,7 @@ static void tab_discover(Main *m, AsRect body, bool input) {
 
 static void tab_search(Main *m, bool input) {
     Feed *f = &m->search;
+    L = &LAYOUTS[0];
     AsRect body = as_frame_body();
     if (!f->query) { tab_discover(m, body, input); return; }
     int vis[MAX_ROWS], nvis = feed_visible(f, vis);
@@ -1056,11 +1293,17 @@ static void main_frame(VnScreen *s) {
     int nh = 0;
     h[nh++] = (AsHint){ AS_L, AS_R, "Tabs" };
     switch (m->tab) {
-    case T_HOME:
-        h[nh++] = (AsHint){ AS_CONFIRM, 0, "Open" };
-        h[nh++] = (AsHint){ AS_SQUARE, 0, "Save" };
+    case T_HOME: {
+        const char *ty[MAX_HTYPES];
+        int nty = home_types(&m->home, ty);
+        bool grid = !LAYOUTS[vn_home_layout()].wall || m->home_zone == 2;
+        if (m->home_zone == 0 && nty > 1) h[nh++] = (AsHint){ AS_LEFT, AS_RIGHT, "Type" };
+        else if (!grid) h[nh++] = (AsHint){ AS_LEFT, AS_RIGHT, "Row" };
+        else { h[nh++] = (AsHint){ AS_CONFIRM, 0, "Open" }; h[nh++] = (AsHint){ AS_SQUARE, 0, "Save" }; }
+        if (nty > 1 && m->home_zone != 0) h[nh++] = (AsHint){ AS_TRIANGLE, 0, "Type" };
         h[nh++] = (AsHint){ AS_BACK, 0, "Quit" };
         break;
+    }
     case T_SEARCH:
         if (!m->search.query) {
             h[nh++] = (AsHint){ AS_CONFIRM, 0, m->disc.zone == 0 ? "Type" : m->disc.zone == 1 ? "Choose" : "Open" };
@@ -1116,6 +1359,10 @@ VnScreen *scr_main_create(void) {
     m->base.resume = main_resume;
     m->base.destroy = main_destroy;
     m->home.id = as_id("vn.feed.home");
+    const char *ht = settings_get("home.type");
+    if (ht) snprintf(m->home.type, sizeof m->home.type, "%s", ht);
+    g_row_type = m->home.type;
+    m->home_zone = 1;
     m->search.id = as_id("vn.feed.search");
     m->built_version = -1;
     m->disc.built_version = -1;

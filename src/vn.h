@@ -113,7 +113,7 @@ VnScreen *scr_player_create(const StreamList *streams, int index, const PlayCtx 
 void vn_back_title(AsRect bar, const char *title, const char *meta); /* "○ title · meta" top bar */
 void vn_status(float right, float cy);   /* clock + battery % + battery icon */
 
-#define VN_VERSION "1.0.1"
+#define VN_VERSION "1.0.2"
 #define VN_AUTHOR "Israel Sekhwela"
 #define VN_REPO_URL "https://github.com/Israel-SQlr/vitanuvio"
 #define VN_DONATE_URL "https://paypal.me/IsraelSQlr"
@@ -146,6 +146,11 @@ typedef struct {
 } HomeCat;
 #define MAX_HOME_CATS 96
 int vn_home_catalogs(HomeCat *out, int max);
+/* Home layouts (scr_main.c): Cinema, Showcase, Wide, Compact, Poster wall; setting "home.layout" */
+int vn_home_layout(void);
+int vn_home_layout_count(void);
+const char *vn_home_layout_name(int i);
+const char *vn_home_layout_blurb(int i);
 void vn_home_save(const HomeCat *cats, int n);
 int vn_setting_on(const char *key, int def);    /* "1"/"0" settings */
 

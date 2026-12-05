@@ -29,6 +29,9 @@ typedef struct {
     int nitems;
     int zone;               /* 0 add-on tabs, 1 streams */
     int maxq;               /* Settings › Player › Stream quality (0 any) */
+    /* which add-ons are still searching (shown while results arrive) */
+    char *asked[MAX_ADDONS];
+    int asked_done[MAX_ADDONS], nasked;
     int above_hidden;       /* streams dropped for being above it */
     int none_low;           /* nothing at or below it: everything is shown */
     int autoplay;
@@ -210,6 +213,8 @@ static void stream_done(void *ud) {
     Streams *s = j->s;
     if (vn_screen_release(&s->base)) {
         s->done_jobs++;
+        for (int k = 0; k < s->nasked; k++)
+            if (!s->asked_done[k] && j->ref.name && !strcmp(s->asked[k], j->ref.name)) { s->asked_done[k] = 1; break; }
         char *sel_url = NULL;
         if (s->user_moved && s->sel.index < s->nitems) sel_url = xstrdup(s->list.items[s->items[s->sel.index]].url);
         streams_append(&s->list, &j->result);
@@ -312,7 +317,17 @@ static void streams_frame(VnScreen *sc) {
     int total = s->list.count;
     if (loading && !total) snprintf(hd, sizeof(hd), "Finding streams");
     else snprintf(hd, sizeof(hd), "%d stream%s from %d add-on%s", total, total == 1 ? "" : "s", s->ngroups, s->ngroups == 1 ? "" : "s");
-    if (loading) snprintf(trail, sizeof(trail), "%d of %d add-ons", s->done_jobs, s->total_jobs);
+    if (loading) {   /* name who we're still waiting for */
+        int w = 0;
+        size_t tl = 0;
+        for (int k = 0; k < s->nasked && tl < sizeof(trail) - 40; k++) {
+            if (s->asked_done[k]) continue;
+            if (w == 2) { tl += (size_t)snprintf(trail + tl, sizeof(trail) - tl, " +%d", s->total_jobs - s->done_jobs - 2); break; }
+            tl += (size_t)snprintf(trail + tl, sizeof(trail) - tl, "%s%s", w ? ", " : "Waiting for ", s->asked[k]);
+            w++;
+        }
+        if (!w) snprintf(trail, sizeof(trail), "%d of %d add-ons", s->done_jobs, s->total_jobs);
+    }
     else if (s->none_low) snprintf(trail, sizeof(trail), "No %dp streams: showing all", s->maxq);
     else if (s->above_hidden) snprintf(trail, sizeof(trail), "%d above %dp hidden", s->above_hidden, s->maxq);
     else if (s->list.hidden_unsupported) snprintf(trail, sizeof(trail), "%d hidden (torrents, external links)", s->list.hidden_unsupported);
@@ -419,6 +434,7 @@ static void streams_destroy(VnScreen *sc) {
     Streams *s = (Streams *)sc;
     free_labels(s);
     free_groups(s);
+    for (int k = 0; k < s->nasked; k++) free(s->asked[k]);
     streamlist_free(&s->list);
     playctx_clear(&s->ctx);
     free(s->binge);
@@ -447,7 +463,8 @@ VnScreen *scr_streams_create(const PlayCtx *ctx, const char *binge, const char *
         j->id = xstrdup(ctx->video_id);
         s->total_jobs++;
         vn_screen_retain(&s->base);
-        jobs_submit(stream_work, stream_done, j);
+        s->asked[s->nasked++] = xstrdup(g_addons[i]->name ? g_addons[i]->name : "Add-on");
+        jobs_submit_urgent(stream_work, stream_done, j);
     }
     if (s->total_jobs == 0) s->autoplay = 0;
     return &s->base;

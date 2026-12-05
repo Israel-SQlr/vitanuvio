@@ -16,7 +16,8 @@
 #ifdef __vita__
 #include <psp2/appmgr.h>
 #include <psp2/kernel/processmgr.h>
-#define UPDATE_FILE "ux0:VitaNuvio-update.vpk"
+/* safe homebrew (VitaNuvio) can only write inside ux0:data */
+#define UPDATE_FILE "ux0:data/VitaNuvio-update.vpk"
 #else
 #define UPDATE_FILE DATA_DIR "/VitaNuvio-update.vpk"
 #endif
@@ -95,10 +96,15 @@ static char *feed_text(const char *s, size_t n) {
     char *t = u, *w = u;   /* drop tags; block ends become line breaks */
     while (*t) {
         if (*t == '<') {
-            int brk = !strncmp(t, "</p", 3) || !strncmp(t, "</li", 4) || !strncmp(t, "<br", 3) || !strncmp(t, "</h", 3);
+            int brk = !strncmp(t, "</p", 3) || !strncmp(t, "</li", 4) || !strncmp(t, "<br", 3) || !strncmp(t, "</h", 3) || !strncmp(t, "<ul", 3);
+            int li = !strncmp(t, "<li", 3), h = t[1] == 'h' && t[2] >= '1' && t[2] <= '6';
             while (*t && *t != '>') t++;
             if (*t) t++;
             if (brk && w > u && w[-1] != '\n') *w++ = '\n';
+            if (li || h) {   /* keep the shape: bullets and headings, as in the markdown */
+                if (w > u && w[-1] != '\n') *w++ = '\n';
+                if (li) { *w++ = '-'; *w++ = ' '; } else { *w++ = '#'; *w++ = ' '; }
+            }
             continue;
         }
         *w++ = *t++;
@@ -224,6 +230,7 @@ void up_check(int quiet) {
         snprintf(g_latest, sizeof g_latest, "%s", getenv("VN_FAKE_LATEST"));
         g_state = vn_version_newer(g_latest, VN_VERSION) ? UP_AVAILABLE : UP_CURRENT;
         g_size = 2300000;
+        if (getenv("VN_FAKE_NOTES")) { size_t l = 0; free(g_notes); g_notes = file_read_all(getenv("VN_FAKE_NOTES"), &l); }
         return;
     }
     if (getenv("VN_NO_UPDATE_CHECK")) return;   /* screenshot runs: don't spend the network's GitHub allowance */

@@ -57,7 +57,9 @@ add_executable(vitanuvio ${VN_SRC} src/platform/net_vita.c src/core/setjmp_compa
 target_include_directories(vitanuvio PRIVATE src src/core deps/qrcodegen/c)
 target_compile_options(vitanuvio PRIVATE -O2 -Wall -Wno-unused-parameter -Wno-missing-field-initializers -Wno-format-truncation -fsigned-char)
 # setjmp_compat.S must win over newlib's setjmp (old prebuilt libs use a 92-byte jmp_buf)
-target_link_libraries(vitanuvio astro webpdec
+# libcurl + mbedTLS (vdpm install curl-mbedtls): modern TLS the system's SceSsl lacks on some firmware
+target_compile_definitions(vitanuvio PRIVATE CURL_STATICLIB)
+target_link_libraries(vitanuvio curl mbedtls mbedx509 mbedcrypto zstd z astro webpdec
   SceAvPlayer_stub SceHttp_stub SceSsl_stub SceNet_stub SceNetCtl_stub SceLibKernel_stub SceAVConfig_stub SceRegistryMgr_stub)   # pthread comes with astro (-pthread)
 vita_create_self(eboot.bin vitanuvio)
 
@@ -71,4 +73,4 @@ list(APPEND VPK_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE assets/LICENSE-VitaNuvio.txt
   ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md assets/THIRD_PARTY_NOTICES-VitaNuvio.md
   ${WEBP_DIR}/COPYING assets/LICENSE-libwebp.txt)
-astro_create_vpk(VitaNuvio.vpk VNUV00001 VitaNuvio 01.05 eboot.bin ${VPK_FILES})
+astro_create_vpk(VitaNuvio.vpk VNUV00001 VitaNuvio 01.06 eboot.bin ${VPK_FILES})
