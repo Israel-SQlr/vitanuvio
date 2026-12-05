@@ -404,3 +404,39 @@ void vn_home_save(const HomeCat *cats, int n) {
     sb_free(&h);
     g_addons_version++;   /* Home rebuilds its rows */
 }
+
+/* ------------------------------------------------------------------ library saves */
+
+static void meta_from(LibMeta *lm, const char *background, const char *description, const char *release,
+                      double rating, const char *genres_csv) {
+    libmeta_init(lm);
+    lm->background = xstrdup(background);
+    lm->description = xstrdup(description);
+    lm->release_info = xstrdup(release);
+    lm->imdb_rating = rating > 0 ? rating : -1;
+    lm->genres_json = genres_csv_to_json(genres_csv);
+    lm->poster_shape = xstrdup("POSTER");
+}
+
+int vn_library_toggle_preview(const MetaPreview *p) {
+    if (!p || !p->id) return 0;
+    LibraryItem it = { p->id, p->type, p->name, p->poster, 0, { 0 } };
+    const LibraryItem *had = library_get(p->id);
+    if (had) libmeta_copy(&it.meta, &had->meta);   /* removing: keep what we know */
+    else meta_from(&it.meta, p->background, p->description, p->release, p->rating, p->genres);
+    int on = library_toggle_item(&it);
+    libmeta_free(&it.meta);
+    return on;
+}
+
+int vn_library_toggle_meta(const char *type, const char *id, const char *name, const char *poster, const Meta *m) {
+    if (!id) return 0;
+    LibraryItem it = { (char *)id, (char *)type, (char *)name, (char *)poster, 0, { 0 } };
+    const LibraryItem *had = library_get(id);
+    if (had) libmeta_copy(&it.meta, &had->meta);
+    else if (m) meta_from(&it.meta, m->background, m->description, m->release, m->rating ? atof(m->rating) : -1, m->genres);
+    else libmeta_init(&it.meta);
+    int on = library_toggle_item(&it);
+    libmeta_free(&it.meta);
+    return on;
+}

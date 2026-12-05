@@ -46,6 +46,8 @@ static void save_session(void) {
 
 static const char *nonempty(const char *s) { return (s && *s) ? s : NULL; }
 
+static void make_nonce(char *out, size_t n);
+
 void account_init(void) {
     memset(&g_s, 0, sizeof(g_s));
     g_s.access_token = xstrdup(nonempty(settings_get("acct.access")));
@@ -57,6 +59,16 @@ void account_init(void) {
     const char *p = settings_get("acct.profile");
     g_s.profile = p ? atoi(p) : 1;
     if (g_s.profile < 1 || g_s.profile > 6) g_s.profile = 1;
+    /* stable installation id for p_origin_client_id */
+    const char *cid = settings_get("acct.client_id");
+    if (!cid || !*cid) {
+        char nonce[48], id[64];
+        make_nonce(nonce, sizeof nonce);
+        snprintf(id, sizeof id, "vitanuvio-%.16s", nonce);
+        settings_set("acct.client_id", id);
+        cid = settings_get("acct.client_id");
+    }
+    api_set_client_id(cid);
     if (session_valid(&g_s)) g_push_at = now_ms() + 1500; /* sync shortly after start */
 }
 
@@ -156,6 +168,7 @@ void account_sign_out(void) {
     save_session();
     settings_set("acct.bootstrap", "0");
     settings_set("acct.addons_dirty", "0");
+    settings_set("acct.libcursor", "");
     api_profiles_free(g_profiles, g_nprofiles);
     g_profiles = NULL;
     g_nprofiles = 0;
@@ -344,6 +357,7 @@ void account_set_profile(int index) {
     save_session();
     /* treat like a fresh sign-in for this profile: adopt its add-ons */
     settings_set("acct.bootstrap", "2");
+    settings_set("acct.libcursor", "");
     account_sync_now();
 }
 
@@ -384,9 +398,14 @@ typedef struct {
     int nremote_prog;
     int prog_ok;
     int prog_pushed;
-    ApiLibraryItem *remote_lib;
+    ApiLibraryItem *remote_lib;     /* snapshot (bootstrap, or when deltas aren't available) */
     int nremote_lib;
     int lib_ok;
+    int lib_snapshot;               /* pull the whole library this time */
+    long lib_cursor_in, lib_cursor_out;
+    int lib_cursor_ok;
+    ApiLibraryEvent *lib_events;    /* changes since the cursor */
+    int nlib_events, lib_events_ok;
     int ops_pushed;
     ApiWatched *watched;
     int nwatched;
@@ -456,7 +475,27 @@ static void sync_work(void *ud) {
     /* progress: push dirty, then pull */
     j->prog_pushed = j->npush_prog > 0 && api_push_progress(s, j->push_prog, j->npush_prog) == 0;
     j->prog_ok = api_pull_progress(s, &j->remote_prog, &j->nremote_prog) == 0;
-    j->lib_ok = api_pull_library(s, &j->remote_lib, &j->nremote_lib) == 0;
+    /* library, as the API documents it: bootstrap = capture the cursor, pull the snapshot, then
+     * apply the changes made since the cursor; afterwards only the changes (delta) are pulled */
+    if (j->lib_snapshot) {
+        long cur = 0;
+        int have_cursor = api_library_cursor(s, &cur) == 0;
+        j->lib_ok = api_pull_library(s, &j->remote_lib, &j->nremote_lib) == 0;
+        if (j->lib_ok && have_cursor) {
+            long max = cur;
+            j->lib_events_ok = api_pull_library_delta(s, cur, &j->lib_events, &j->nlib_events, &max) == 0;
+            j->lib_cursor_out = j->lib_events_ok ? max : cur;
+            j->lib_cursor_ok = 1;
+        }
+    } else {
+        long max = j->lib_cursor_in;
+        j->lib_events_ok = api_pull_library_delta(s, j->lib_cursor_in, &j->lib_events, &j->nlib_events, &max) == 0;
+        if (j->lib_events_ok) { j->lib_cursor_out = max; j->lib_cursor_ok = 1; j->lib_ok = 1; }
+        else {   /* deltas unavailable: fall back to the snapshot, bootstrap again next time */
+            j->lib_ok = api_pull_library(s, &j->remote_lib, &j->nremote_lib) == 0;
+            j->lib_snapshot = j->lib_ok;
+        }
+    }
     j->watched_ok = api_pull_watched(s, &j->watched, &j->nwatched) == 0;
     /* collections: push local edits (full replace), then pull */
     if (j->coll_push) j->coll_pushed = api_push_collections(s, j->coll_push) == 0;
@@ -506,21 +545,30 @@ static void sync_done(void *ud) {
         }
         progress_save();
         if (j->lib_ok) {
-            int n = j->nremote_lib;
-            char **ids = calloc((size_t)(n > 0 ? n : 1), sizeof(char *));
-            char **types = calloc((size_t)(n > 0 ? n : 1), sizeof(char *));
-            char **names = calloc((size_t)(n > 0 ? n : 1), sizeof(char *));
-            char **posters = calloc((size_t)(n > 0 ? n : 1), sizeof(char *));
-            if (ids && types && names && posters) {
-                for (int i = 0; i < n; i++) {
-                    ids[i] = j->remote_lib[i].content_id;
-                    types[i] = j->remote_lib[i].content_type;
-                    names[i] = j->remote_lib[i].name;
-                    posters[i] = j->remote_lib[i].poster;
+            if (j->lib_snapshot) {
+                int n = j->nremote_lib;
+                LibraryItem *items = calloc((size_t)(n > 0 ? n : 1), sizeof(LibraryItem));
+                for (int i = 0; items && i < n; i++) {
+                    items[i].id = j->remote_lib[i].content_id;
+                    items[i].type = j->remote_lib[i].content_type;
+                    items[i].name = j->remote_lib[i].name;
+                    items[i].poster = j->remote_lib[i].poster;
+                    items[i].meta = j->remote_lib[i].meta;   /* borrowed; freed with remote_lib */
                 }
-                library_replace(ids, types, names, posters, n);
+                if (items) library_replace_items(items, n);
+                free(items);
             }
-            free(ids); free(types); free(names); free(posters);
+            for (int i = 0; j->lib_events_ok && i < j->nlib_events; i++) {   /* oldest first */
+                ApiLibraryItem *it = &j->lib_events[i].item;
+                LibraryItem li = { it->content_id, it->content_type, it->name, it->poster, 0, it->meta };
+                library_apply(&li, j->lib_events[i].remove);
+            }
+            if (j->lib_events_ok) library_save();
+            if (j->lib_cursor_ok) {
+                char v[64];
+                snprintf(v, sizeof v, "%d:%ld", j->s.profile > 0 ? j->s.profile : 1, j->lib_cursor_out);
+                settings_set("acct.libcursor", v);
+            }
         }
         if (j->watched_ok) {
             char **keys = calloc((size_t)(j->nwatched > 0 ? j->nwatched : 1), sizeof(char *));
@@ -558,6 +606,7 @@ static void sync_done(void *ud) {
     api_library_free(j->lib_add, j->nlib_add);
     api_library_free(j->lib_del, j->nlib_del);
     api_library_free(j->remote_lib, j->nremote_lib);
+    api_library_events_free(j->lib_events, j->nlib_events);
     api_watched_free(j->watched, j->nwatched);
     api_profiles_free(j->profiles, j->nprofiles);
     free(j->coll_push);
@@ -606,8 +655,8 @@ void account_sync_now(void) {
     /* library: pending ops, plus the whole local library on first sign-in */
     const LibraryOp *ops;
     int nops = library_pending(&ops);
-    const LibraryItem *all[300];
-    int nall = j->bootstrap == 1 ? library_list(all, 300) : 0;
+    const LibraryItem *all[500];
+    int nall = j->bootstrap == 1 ? library_list(all, 500) : 0;
     j->lib_add = calloc((size_t)(nops + nall + 1), sizeof(ApiLibraryItem));
     j->lib_del = calloc((size_t)(nops + 1), sizeof(ApiLibraryItem));
     if (j->lib_add && j->lib_del) {
@@ -617,7 +666,8 @@ void account_sync_now(void) {
             x->content_type = xstrdup(all[i]->type);
             x->name = xstrdup(all[i]->name);
             x->poster = xstrdup(all[i]->poster);
-            x->added_at = epoch_ms();
+            libmeta_copy(&x->meta, &all[i]->meta);
+            x->added_at = all[i]->meta.added_at ? all[i]->meta.added_at : (uint64_t)epoch_ms();
         }
         for (int i = 0; i < nops; i++) {
             ApiLibraryItem *x = ops[i].add ? &j->lib_add[j->nlib_add++] : &j->lib_del[j->nlib_del++];
@@ -625,9 +675,20 @@ void account_sync_now(void) {
             x->content_type = xstrdup(ops[i].type);
             x->name = xstrdup(ops[i].name);
             x->poster = xstrdup(ops[i].poster);
-            x->added_at = ops[i].at;
+            libmeta_copy(&x->meta, &ops[i].meta);
+            x->added_at = ops[i].meta.added_at ? ops[i].meta.added_at : ops[i].at;
         }
         j->nops = nops;
+    }
+
+    /* library cursor for this profile ("profile:event_id"); none, or a fresh sign-in / profile switch = bootstrap */
+    {
+        const char *c = settings_get("acct.libcursor");
+        int prof = 0;
+        long cur = -1;
+        if (c && sscanf(c, "%d:%ld", &prof, &cur) == 2 && prof == (j->s.profile > 0 ? j->s.profile : 1) && cur >= 0 && !j->bootstrap)
+            j->lib_cursor_in = cur;
+        else j->lib_snapshot = 1;
     }
 
     /* collections: push only local edits; a profile switch adopts the server copy */

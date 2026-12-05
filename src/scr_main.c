@@ -366,7 +366,7 @@ static void open_preview(const MetaPreview *p) {
 
 static void toggle_list(const MetaPreview *p) {
     if (!p || !p->id || (p->type && !strcmp(p->type, "folder"))) return;
-    int on = library_toggle(p->id, p->type, p->name, p->poster);
+    int on = vn_library_toggle_preview(p);
     account_changed();
     g_local_version++;
     char msg[300];

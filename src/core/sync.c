@@ -10,7 +10,9 @@
 #include <time.h>
 
 #define MAX_RESP (8 * 1024 * 1024)
-#define CLIENT_ID "vitanuvio"
+static char g_client_id[64] = "vitanuvio";
+#define CLIENT_ID g_client_id
+void api_set_client_id(const char *id) { if (id && *id) snprintf(g_client_id, sizeof g_client_id, "%s", id); }
 
 void session_copy(Session *dst, const Session *src) {
     memset(dst, 0, sizeof(*dst));
@@ -330,6 +332,27 @@ void api_progress_free(ApiProgress *p, int n) {
     free(p);
 }
 
+static void lib_item_read(const JNode *e, ApiLibraryItem *it) {
+    memset(it, 0, sizeof(*it));
+    it->content_id = xstrdup(json_str(e, "content_id"));
+    it->content_type = xstrdup(json_str(e, "content_type") ? json_str(e, "content_type") : "movie");
+    it->name = xstrdup(json_str(e, "name"));
+    it->poster = xstrdup(json_str(e, "poster"));
+    it->added_at = (uint64_t)json_num(e, "added_at", 0);
+    LibMeta *m = &it->meta;
+    libmeta_init(m);
+    m->background = xstrdup(json_str(e, "background"));
+    m->description = xstrdup(json_str(e, "description"));
+    m->release_info = xstrdup(json_str(e, "release_info"));
+    m->addon_base_url = xstrdup(json_str(e, "addon_base_url"));
+    m->poster_shape = xstrdup(json_str(e, "poster_shape"));
+    JNode *g = json_get(e, "genres");
+    if (g && g->type == J_ARR) m->genres_json = json_dump(g);
+    JNode *r = json_get(e, "imdb_rating");
+    m->imdb_rating = r && r->type == J_NUM ? r->num : -1;
+    m->added_at = it->added_at;
+}
+
 int api_pull_library(Session *s, ApiLibraryItem **out, int *count) {
     *out = NULL;
     *count = 0;
@@ -349,15 +372,8 @@ int api_pull_library(Session *s, ApiLibraryItem **out, int *count) {
             cap = nc;
         }
         for (JNode *e = r->child; e; e = e->next) {
-            const char *cid = json_str(e, "content_id");
-            if (!cid) continue;
-            ApiLibraryItem *it = &(*out)[(*count)++];
-            memset(it, 0, sizeof(*it));
-            it->content_id = xstrdup(cid);
-            it->content_type = xstrdup(json_str(e, "content_type") ? json_str(e, "content_type") : "movie");
-            it->name = xstrdup(json_str(e, "name"));
-            it->poster = xstrdup(json_str(e, "poster"));
-            it->added_at = (uint64_t)json_num(e, "added_at", 0);
+            if (!json_str(e, "content_id")) continue;
+            lib_item_read(e, &(*out)[(*count)++]);
         }
         json_free(r);
         if (page < 500) break;
@@ -365,33 +381,96 @@ int api_pull_library(Session *s, ApiLibraryItem **out, int *count) {
     return 0;
 }
 
+int api_library_cursor(Session *s, long *cursor) {
+    char *body = str_printf("{\"p_profile_id\":%d}", s->profile > 0 ? s->profile : 1);
+    JNode *r = rpc_json(s, "sync_get_library_delta_cursor", body, NULL);
+    free(body);
+    if (!r) return -1;
+    JNode *v = r->type == J_ARR ? r->child : r;
+    int ok = -1;
+    if (v && v->type == J_NUM) { *cursor = (long)v->num; ok = 0; }
+    else if (v && v->type == J_OBJ && v->child && v->child->type == J_NUM) { *cursor = (long)v->child->num; ok = 0; }
+    json_free(r);
+    return ok;
+}
+
+int api_pull_library_delta(Session *s, long since, ApiLibraryEvent **out, int *count, long *max_event) {
+    *out = NULL;
+    *count = 0;
+    *max_event = since;
+    int cap = 0;
+    for (int pages = 0; pages < 50; pages++) {
+        char *body = str_printf("{\"p_profile_id\":%d,\"p_since_event_id\":%ld,\"p_limit\":500}",
+                                s->profile > 0 ? s->profile : 1, *max_event);
+        JNode *r = rpc_json(s, "sync_pull_library_delta", body, NULL);
+        free(body);
+        if (!r || r->type != J_ARR) { json_free(r); if (pages == 0) { api_library_events_free(*out, *count); *out = NULL; *count = 0; return -1; } return 0; }
+        int page = r->len;
+        if (*count + page > cap) {
+            int nc = *count + page;
+            ApiLibraryEvent *n = realloc(*out, sizeof(ApiLibraryEvent) * (size_t)(nc > 0 ? nc : 1));
+            if (!n) { json_free(r); return -1; }
+            *out = n;
+            cap = nc;
+        }
+        for (JNode *e = r->child; e; e = e->next) {
+            if (!json_str(e, "content_id")) continue;
+            ApiLibraryEvent *ev = &(*out)[(*count)++];
+            lib_item_read(e, &ev->item);
+            ev->event_id = (long)json_num(e, "event_id", 0);
+            const char *op = json_str(e, "operation");
+            ev->remove = op && !strcmp(op, "delete");
+            if (ev->event_id > *max_event) *max_event = ev->event_id;
+        }
+        json_free(r);
+        if (page < 500) break;
+    }
+    return 0;
+}
+
+void api_library_events_free(ApiLibraryEvent *e, int n) {
+    if (!e) return;
+    for (int i = 0; i < n; i++) {
+        free(e[i].item.content_id); free(e[i].item.content_type); free(e[i].item.name); free(e[i].item.poster);
+        libmeta_free(&e[i].item.meta);
+    }
+    free(e);
+}
+
+static int library_type_ok(const char *t) { return t && (!strcmp(t, "movie") || !strcmp(t, "series")); }
+
+/* Upserts carry every field (the server replaces the whole row); deletes only the identity.
+ * The library only knows movies and series; batches of at most 500, like Nuvio's own clients. */
 static int push_library(Session *s, const char *fn, const char *field, const ApiLibraryItem *items,
                         int count, int full) {
-    if (count <= 0) return 0;
-    StrBuf b = { 0 };
-    sb_printf(&b, "{\"p_profile_id\":%d,\"p_origin_client_id\":\"%s\",\"%s\":[", s->profile > 0 ? s->profile : 1,
-              CLIENT_ID, field);
-    for (int i = 0; i < count; i++) {
-        char *c = json_escape(items[i].content_id), *t = json_escape(items[i].content_type);
-        sb_printf(&b, "%s{\"content_id\":%s,\"content_type\":%s", i ? "," : "", c, t);
-        if (full) {
-            char *n = json_escape(items[i].name ? items[i].name : "");
-            sb_printf(&b, ",\"name\":%s", n);
-            free(n);
-            if (items[i].poster) {
-                char *p = json_escape(items[i].poster);
-                sb_printf(&b, ",\"poster\":%s", p);
-                free(p);
+    int ok = 0;
+    for (int start = 0; start < count; start += 500) {
+        int end = start + 500 < count ? start + 500 : count, n = 0;
+        StrBuf b = { 0 };
+        sb_printf(&b, "{\"p_profile_id\":%d,\"p_origin_client_id\":\"%s\",\"%s\":[", s->profile > 0 ? s->profile : 1,
+                  CLIENT_ID, field);
+        for (int i = start; i < end; i++) {
+            if (!items[i].content_id || !library_type_ok(items[i].content_type)) continue;
+            char *c = json_escape(items[i].content_id), *t = json_escape(items[i].content_type);
+            sb_printf(&b, "%s{\"content_id\":%s,\"content_type\":%s", n++ ? "," : "", c, t);
+            if (full) {
+                if (items[i].name) { char *nm = json_escape(items[i].name); sb_printf(&b, ",\"name\":%s", nm); free(nm); }
+                if (items[i].poster) { char *p = json_escape(items[i].poster); sb_printf(&b, ",\"poster\":%s", p); free(p); }
+                LibMeta m;
+                libmeta_copy(&m, &items[i].meta);
+                if (!m.poster_shape) m.poster_shape = xstrdup("POSTER");
+                if (!m.added_at) m.added_at = items[i].added_at ? items[i].added_at : (uint64_t)epoch_ms();
+                library_meta_json(&b, &m);
+                libmeta_free(&m);
             }
-            sb_printf(&b, ",\"poster_shape\":\"POSTER\",\"added_at\":%" PRIu64, items[i].added_at);
+            sb_append(&b, "}");
+            free(c); free(t);
         }
-        sb_append(&b, "}");
-        free(c); free(t);
+        sb_append(&b, "]}");
+        if (n && b.s && rpc_void(s, fn, b.s) != 0) ok = -1;
+        sb_free(&b);
     }
-    sb_append(&b, "]}");
-    int r = b.s ? rpc_void(s, fn, b.s) : -1;
-    sb_free(&b);
-    return r;
+    return ok;
 }
 
 int api_upsert_library(Session *s, const ApiLibraryItem *items, int count) {
@@ -406,6 +485,7 @@ void api_library_free(ApiLibraryItem *l, int n) {
     if (!l) return;
     for (int i = 0; i < n; i++) {
         free(l[i].content_id); free(l[i].content_type); free(l[i].name); free(l[i].poster);
+        libmeta_free(&l[i].meta);
     }
     free(l);
 }

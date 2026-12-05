@@ -174,7 +174,7 @@ static void folder_frame(VnScreen *s) {
     if (r >= 0) vn_push(scr_details_create(f->items[r].type, f->items[r].id, f->items[r].name, f->items[r].poster));
     if (lp >= 0) {
         MetaPreview *m = &f->items[lp];
-        int on = library_toggle(m->id, m->type, m->name, m->poster);
+        int on = vn_library_toggle_preview(m);
         account_changed();
         g_local_version++;
         if (on) vn_toast_ok("Saved to Library"); else vn_toast("Removed from Library");

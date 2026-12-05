@@ -5,6 +5,7 @@
  * All functions are blocking: call them from worker threads only. */
 
 #include <stdint.h>
+#include "store.h"
 
 #define NUVIO_API_BASE "https://api.nuvio.tv"
 /* Public publishable key, as published in the Nuvio server API docs. */
@@ -60,8 +61,20 @@ void api_progress_free(ApiProgress *p, int n);
 typedef struct {
     char *content_id, *content_type, *name, *poster;
     uint64_t added_at;
+    LibMeta meta;            /* every other field Nuvio keeps (sent back unchanged) */
 } ApiLibraryItem;
-int api_pull_library(Session *s, ApiLibraryItem **out, int *count);   /* newest first */
+/* One change since a cursor: an upsert carries the item, a delete only its identity. */
+typedef struct {
+    ApiLibraryItem item;
+    long event_id;
+    int remove;
+} ApiLibraryEvent;
+void api_set_client_id(const char *id);   /* stable per installation (p_origin_client_id) */
+int api_pull_library(Session *s, ApiLibraryItem **out, int *count);   /* snapshot, newest first */
+int api_library_cursor(Session *s, long *cursor);                       /* highest event id */
+/* events after since, oldest first; *max_event gets the highest id seen (>= since) */
+int api_pull_library_delta(Session *s, long since, ApiLibraryEvent **out, int *count, long *max_event);
+void api_library_events_free(ApiLibraryEvent *e, int n);
 int api_upsert_library(Session *s, const ApiLibraryItem *items, int count);
 int api_delete_library(Session *s, const ApiLibraryItem *keys, int count);
 void api_library_free(ApiLibraryItem *l, int n);

@@ -113,7 +113,7 @@ VnScreen *scr_player_create(const StreamList *streams, int index, const PlayCtx 
 void vn_back_title(AsRect bar, const char *title, const char *meta); /* "○ title · meta" top bar */
 void vn_status(float right, float cy);   /* clock + battery % + battery icon */
 
-#define VN_VERSION "1.0.0"
+#define VN_VERSION "1.0.1"
 #define VN_AUTHOR "Israel Sekhwela"
 #define VN_REPO_URL "https://github.com/Israel-SQlr/vitanuvio"
 #define VN_DONATE_URL "https://paypal.me/IsraelSQlr"
@@ -148,6 +148,10 @@ typedef struct {
 int vn_home_catalogs(HomeCat *out, int max);
 void vn_home_save(const HomeCat *cats, int n);
 int vn_setting_on(const char *key, int def);    /* "1"/"0" settings */
+
+/* ---------------- library saves with full details (for the Nuvio library) ---------------- */
+int vn_library_toggle_preview(const MetaPreview *p);   /* returns the new state */
+int vn_library_toggle_meta(const char *type, const char *id, const char *name, const char *poster, const Meta *m);
 
 /* ---------------- updates (GitHub releases) ---------------- */
 typedef enum { UP_IDLE, UP_CHECKING, UP_CURRENT, UP_AVAILABLE, UP_FAILED, UP_DOWNLOADING, UP_READY, UP_DL_FAILED } UpState;

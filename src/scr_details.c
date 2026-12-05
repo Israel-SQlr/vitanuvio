@@ -4,6 +4,7 @@
 #include "vn.h"
 #include "account.h"
 #include "jobs.h"
+#include "json.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -126,6 +127,31 @@ static void compute_seasons(Details *d) {
     load_season(d, sel);
 }
 
+/* A Meta built from a Nuvio library item's saved fields (no episodes). */
+static Meta *meta_from_library(const char *id) {
+    const LibraryItem *li = library_get(id);
+    if (!li || !(li->meta.description || li->meta.background || li->meta.release_info)) return NULL;
+    Meta *m = calloc(1, sizeof(Meta));
+    if (!m) return NULL;
+    m->id = xstrdup(li->id);
+    m->type = xstrdup(li->type);
+    m->name = xstrdup(li->name);
+    m->poster = xstrdup(li->poster);
+    m->background = xstrdup(li->meta.background);
+    m->description = xstrdup(li->meta.description);
+    m->release = xstrdup(li->meta.release_info);
+    if (li->meta.imdb_rating >= 0) m->rating = str_printf("%.1f", li->meta.imdb_rating);
+    if (li->meta.genres_json) {   /* ["A","B"] -> "A, B" */
+        JNode *g = json_parse(li->meta.genres_json, strlen(li->meta.genres_json));
+        StrBuf b = { 0 };
+        for (JNode *c = g && g->type == J_ARR ? g->child : NULL; c; c = c->next)
+            if (c->type == J_STR) sb_printf(&b, "%s%s", b.s ? ", " : "", c->str);
+        m->genres = b.s;
+        json_free(g);
+    }
+    return m;
+}
+
 static void meta_done(void *ud) {
     MetaJob *j = ud;
     Details *d = j->d;
@@ -135,6 +161,8 @@ static void meta_done(void *ud) {
             j->result = NULL;
             d->state = ST_READY;
             compute_seasons(d);
+        } else if ((d->meta = meta_from_library(d->id)) != NULL) {
+            d->state = ST_READY;   /* no add-on answered: show what the library knows */
         } else d->state = ST_FAILED;
     }
     meta_free(j->result);
@@ -209,7 +237,7 @@ static void do_primary(Details *d) {
 }
 
 static void toggle_library(Details *d) {
-    int on = library_toggle(d->id, d->type, cur_name(d), cur_poster(d));
+    int on = vn_library_toggle_meta(d->type, d->id, cur_name(d), cur_poster(d), d->meta);
     account_changed();
     g_local_version++;
     if (on) vn_toast_ok("Saved to Library");
@@ -436,6 +464,18 @@ VnScreen *scr_details_create(const char *type, const char *id, const char *name,
         j->id = xstrdup(d->id);
         for (int i = 0; i < g_naddons; i++)
             if (addon_supports(g_addons[i], "meta", d->type, d->id)) j->refs[j->nrefs++] = addonref_make(g_addons[i]);
+        /* a Nuvio library item names the add-on it came from: ask it too, even if it isn't installed */
+        const LibraryItem *li = library_get(d->id);
+        if (li && li->meta.addon_base_url && *li->meta.addon_base_url && j->nrefs < MAX_ADDONS) {
+            char *base = xstrdup(li->meta.addon_base_url);
+            size_t bl = strlen(base);
+            if (bl > 14 && !strcmp(base + bl - 14, "/manifest.json")) base[bl - 14] = 0;
+            while ((bl = strlen(base)) > 0 && base[bl - 1] == '/') base[bl - 1] = 0;
+            int dup = 0;
+            for (int k = 0; k < j->nrefs; k++) if (j->refs[k].base_url && !strcmp(j->refs[k].base_url, base)) dup = 1;
+            if (!dup) { j->refs[j->nrefs].base_url = base; j->refs[j->nrefs].name = xstrdup("Library add-on"); j->nrefs++; }
+            else free(base);
+        }
         vn_screen_retain(&d->base);
         jobs_submit(meta_work, meta_done, j);
     } else d->state = ST_FAILED;

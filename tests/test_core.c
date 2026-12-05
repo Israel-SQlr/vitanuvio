@@ -98,9 +98,21 @@ int http_request(const char *method, const char *url, const HttpHeader *hdrs, in
             st = 200;
             resp = "[{\"url\":\"https://a.example/manifest.json\",\"name\":\"A\",\"enabled\":true,\"sort_order\":0},"
                    "{\"url\":\"https://b.example/manifest.json\",\"name\":\"B\",\"enabled\":false,\"sort_order\":1}]";
+        } else if (strstr(url, "rpc/sync_pull_library_delta")) {
+            st = 200;
+            resp = "[{\"event_id\":482,\"operation\":\"upsert\",\"content_id\":\"tmdb:550\",\"content_type\":\"movie\",\"name\":\"Fight Club\","
+                   "\"poster\":\"p550\",\"poster_shape\":\"POSTER\",\"background\":\"b550\",\"description\":\"An insomniac\",\"release_info\":\"1999\","
+                   "\"imdb_rating\":8.8,\"genres\":[\"Drama\",\"Thriller\"],\"addon_base_url\":\"https://catalog.example.com\",\"added_at\":1711600000000},"
+                   "{\"event_id\":483,\"operation\":\"delete\",\"content_id\":\"tt1\",\"content_type\":\"movie\",\"name\":\"One\",\"poster\":null,"
+                   "\"genres\":[],\"added_at\":2}]";
+        } else if (strstr(url, "rpc/sync_get_library_delta_cursor")) {
+            st = 200;
+            resp = "481";
         } else if (strstr(url, "rpc/sync_pull_library")) {
             st = 200;
-            resp = "[{\"content_id\":\"tt1\",\"content_type\":\"movie\",\"name\":\"One\",\"poster\":\"p1\",\"added_at\":2}]";
+            resp = "[{\"content_id\":\"tt1\",\"content_type\":\"movie\",\"name\":\"One\",\"poster\":\"p1\",\"added_at\":2,"
+                   "\"background\":\"b1\",\"description\":\"First\",\"release_info\":\"2001\",\"imdb_rating\":7.5,"
+                   "\"genres\":[\"Action\"],\"addon_base_url\":\"https://cat.example\",\"poster_shape\":\"POSTER\"}]";
         } else if (strstr(url, "rpc/sync_pull_watched_items")) {
             st = 200;
             resp = "[{\"content_id\":\"tt0903747\",\"content_type\":\"series\",\"season\":1,\"episode\":1}]";
@@ -492,11 +504,38 @@ static void test_sync(void) {
 
     ApiLibraryItem *li; int nl;
     CHECK(api_pull_library(&s, &li, &nl) == 0 && nl == 1 && !strcmp(li[0].name, "One"));
+    CHECK(nl == 1 && li[0].meta.background && !strcmp(li[0].meta.background, "b1") && li[0].meta.imdb_rating == 7.5);
+    CHECK(nl == 1 && li[0].meta.genres_json && !strcmp(li[0].meta.genres_json, "[\"Action\"]"));
+    CHECK(nl == 1 && li[0].meta.addon_base_url && !strcmp(li[0].meta.addon_base_url, "https://cat.example"));
+    api_set_client_id("vitanuvio-test1");
     CHECK(api_delete_library(&s, li, nl) == 0);
     b = json_parse(g_last_body, strlen(g_last_body));
-    CHECK(b && json_arr(b, "p_keys") && json_str(b, "p_origin_client_id"));
+    CHECK(b && json_arr(b, "p_keys") && !strcmp(json_str(b, "p_origin_client_id") ? json_str(b, "p_origin_client_id") : "", "vitanuvio-test1"));
+    CHECK(b && json_arr(b, "p_keys") && !json_get(json_arr(b, "p_keys")->child, "name"));   /* keys only */
     json_free(b);
+    /* upserts carry every field and only movies / series */
+    ApiLibraryItem up[2];
+    memset(up, 0, sizeof up);
+    up[0] = li[0];
+    up[1].content_id = "chan1"; up[1].content_type = "channel"; up[1].name = "A channel";
+    libmeta_init(&up[1].meta);
+    CHECK(api_upsert_library(&s, up, 2) == 0);
+    b = json_parse(g_last_body, strlen(g_last_body));
+    JNode *items = b ? json_arr(b, "p_items") : NULL;
+    CHECK(items && items->len == 1);
+    CHECK(items && json_str(items->child, "background") && !strcmp(json_str(items->child, "background"), "b1"));
+    CHECK(items && json_arr(items->child, "genres") && json_num(items->child, "imdb_rating", 0) == 7.5);
+    CHECK(items && json_str(items->child, "addon_base_url") && json_str(items->child, "release_info") && json_str(items->child, "description"));
+    json_free(b);
+    CHECK(strstr(g_last_url, "rpc/sync_push_library_items") != NULL);
     api_library_free(li, nl);
+    long cur = 0;
+    CHECK(api_library_cursor(&s, &cur) == 0 && cur == 481);
+    ApiLibraryEvent *ev; int nev; long maxev = 0;
+    CHECK(api_pull_library_delta(&s, 481, &ev, &nev, &maxev) == 0 && nev == 2 && maxev == 483);
+    CHECK(nev == 2 && !ev[0].remove && ev[1].remove && !strcmp(ev[0].item.content_id, "tmdb:550"));
+    CHECK(nev == 2 && ev[0].item.meta.genres_json && strstr(ev[0].item.meta.genres_json, "Thriller"));
+    api_library_events_free(ev, nev);
 
     ApiWatched *w; int nw;
     CHECK(api_pull_watched(&s, &w, &nw) == 0 && nw == 1 && w[0].episode == 1);
@@ -554,13 +593,34 @@ static void test_store_sync(void) {
     const LibraryOp *ops;
     int n = library_pending(&ops);
     CHECK(n == 2);
-    char *ids[] = { "srv1", "tt100" }, *types[] = { "movie", "movie" }, *names[] = { "S", "H" }, *posters[] = { NULL, NULL };
-    library_replace(ids, types, names, posters, 2);
+    LibraryItem snap[2];
+    memset(snap, 0, sizeof snap);
+    snap[0].id = "srv1"; snap[0].type = "movie"; snap[0].name = "S";
+    libmeta_init(&snap[0].meta);
+    snap[0].meta.background = "bg1"; snap[0].meta.genres_json = "[\"Drama\"]"; snap[0].meta.imdb_rating = 6.5;
+    snap[0].meta.addon_base_url = "https://cat.example"; snap[0].meta.added_at = 1700000000000ULL;
+    snap[1].id = "tt100"; snap[1].type = "movie"; snap[1].name = "H";
+    libmeta_init(&snap[1].meta);
+    library_replace_items(snap, 2);
     CHECK(library_has("srv1") && library_has("tt101") && !library_has("tt100")); /* pending ops re-applied */
+    /* a server event for an item with an unpushed local change is ignored */
+    LibraryItem evi = { "tt101", "movie", "Changed", NULL, 0, { 0 } };
+    libmeta_init(&evi.meta);
+    library_apply(&evi, 1);
+    CHECK(library_has("tt101"));
     library_pending_drop(n);
     CHECK(library_pending(&ops) == 0);
+    library_apply(&evi, 1);
+    CHECK(!library_has("tt101"));
+    library_save();
     library_load();
-    CHECK(library_has("srv1") && library_has("tt101"));
+    const LibraryItem *g1 = library_get("srv1");
+    CHECK(g1 && g1->meta.background && !strcmp(g1->meta.background, "bg1") && g1->meta.imdb_rating == 6.5);
+    CHECK(g1 && g1->meta.genres_json && !strcmp(g1->meta.genres_json, "[\"Drama\"]") && g1->meta.added_at == 1700000000000ULL);
+    CHECK(g1 && g1->meta.addon_base_url && !strcmp(g1->meta.addon_base_url, "https://cat.example"));
+    char *gj = genres_csv_to_json("Drama, Sci-Fi ,Thriller");
+    CHECK(gj && !strcmp(gj, "[\"Drama\",\"Sci-Fi\",\"Thriller\"]"));
+    free(gj);
     library_free_all();
 
     watched_load();

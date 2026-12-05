@@ -331,18 +331,104 @@ int progress_continue_list(const Progress **out, int max) {
 /* ------------------------------------------------------------------ */
 /* library                                                            */
 
-#define MAX_LIBRARY 300
+#define MAX_LIBRARY 500
 static LibraryItem g_lib[MAX_LIBRARY];
 static int g_nlib = 0;
 static uint64_t g_lib_seq = 0;
 static void ops_load(void);
 
-void library_free_all(void) {
-    for (int i = 0; i < g_nlib; i++) {
-        free(g_lib[i].id); free(g_lib[i].type); free(g_lib[i].name); free(g_lib[i].poster);
+void libmeta_init(LibMeta *m) { memset(m, 0, sizeof(*m)); m->imdb_rating = -1; }
+
+void libmeta_copy(LibMeta *d, const LibMeta *s) {
+    libmeta_init(d);
+    if (!s) return;
+    d->background = xstrdup(s->background);
+    d->description = xstrdup(s->description);
+    d->release_info = xstrdup(s->release_info);
+    d->addon_base_url = xstrdup(s->addon_base_url);
+    d->poster_shape = xstrdup(s->poster_shape);
+    d->genres_json = xstrdup(s->genres_json);
+    d->imdb_rating = s->imdb_rating;
+    d->added_at = s->added_at;
+}
+
+void libmeta_free(LibMeta *m) {
+    free(m->background); free(m->description); free(m->release_info);
+    free(m->addon_base_url); free(m->poster_shape); free(m->genres_json);
+    libmeta_init(m);
+}
+
+char *genres_csv_to_json(const char *csv) {
+    if (!csv || !*csv) return NULL;
+    StrBuf b = { 0 };
+    sb_append(&b, "[");
+    int n = 0;
+    const char *p = csv;
+    while (*p) {
+        while (*p == ' ' || *p == ',') p++;
+        if (!*p) break;
+        const char *e = strchr(p, ',');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        while (len && p[len - 1] == ' ') len--;
+        char *g = xstrndup(p, len), *q = json_escape(g);
+        sb_printf(&b, "%s%s", n++ ? "," : "", q ? q : "\"\"");
+        free(g);
+        free(q);
+        p = e ? e + 1 : p + strlen(p);
     }
+    sb_append(&b, "]");
+    return b.s;
+}
+
+/* JSON object fields <-> LibMeta (same names as the Nuvio API) */
+static void meta_read(const JNode *e, LibMeta *m) {
+    libmeta_init(m);
+    m->background = xstrdup(json_str(e, "background"));
+    m->description = xstrdup(json_str(e, "description"));
+    m->release_info = xstrdup(json_str(e, "release_info"));
+    m->addon_base_url = xstrdup(json_str(e, "addon_base_url"));
+    m->poster_shape = xstrdup(json_str(e, "poster_shape"));
+    JNode *g = json_get(e, "genres");
+    if (g && g->type == J_ARR) m->genres_json = json_dump(g);
+    JNode *r = json_get(e, "imdb_rating");
+    m->imdb_rating = r && r->type == J_NUM ? r->num : -1;
+    m->added_at = (uint64_t)json_num(e, "added_at", 0);
+}
+
+static void meta_write(StrBuf *b, const LibMeta *m) {
+    const char *keys[] = { "background", "description", "release_info", "addon_base_url", "poster_shape" };
+    const char *vals[] = { m->background, m->description, m->release_info, m->addon_base_url, m->poster_shape };
+    for (int i = 0; i < 5; i++) {
+        if (!vals[i]) continue;
+        char *v = json_escape(vals[i]);
+        sb_printf(b, ",\"%s\":%s", keys[i], v ? v : "\"\"");
+        free(v);
+    }
+    if (m->genres_json && m->genres_json[0] == '[') sb_printf(b, ",\"genres\":%s", m->genres_json);
+    if (m->imdb_rating >= 0) sb_printf(b, ",\"imdb_rating\":%.1f", m->imdb_rating);
+    if (m->added_at) sb_printf(b, ",\"added_at\":%" PRIu64, m->added_at);
+}
+void library_meta_json(StrBuf *b, const LibMeta *m) { meta_write(b, m); }
+
+static void item_free(LibraryItem *it) {
+    free(it->id); free(it->type); free(it->name); free(it->poster);
+    libmeta_free(&it->meta);
+    memset(it, 0, sizeof(*it));
+}
+
+void library_free_all(void) {
+    for (int i = 0; i < g_nlib; i++) item_free(&g_lib[i]);
     memset(g_lib, 0, sizeof(g_lib));
     g_nlib = 0;
+}
+
+int library_has(const char *id) { return library_get(id) != NULL; }
+
+const LibraryItem *library_get(const char *id) {
+    if (!id) return NULL;
+    for (int i = 0; i < g_nlib; i++)
+        if (strcmp(g_lib[i].id, id) == 0) return &g_lib[i];
+    return NULL;
 }
 
 void library_load(void) {
@@ -365,6 +451,7 @@ void library_load(void) {
         it->name = xstrdup(json_str(e, "name") ? json_str(e, "name") : id);
         it->poster = xstrdup(json_str(e, "poster"));
         it->added = (uint64_t)json_num(e, "added", 0);
+        meta_read(e, &it->meta);
         if (it->added > g_lib_seq) g_lib_seq = it->added;
     }
     json_free(root);
@@ -372,33 +459,23 @@ void library_load(void) {
 
 void library_save(void) {
     ensure_dir(DATA_DIR);
-    size_t cap = 4096, len = 0;
-    char *buf = malloc(cap);
-    if (!buf) return;
-    buf[0] = '\0';
-    append(&buf, &len, &cap, "[\n");
+    StrBuf b = { 0 };
+    sb_append(&b, "[\n");
     for (int i = 0; i < g_nlib; i++) {
         LibraryItem *it = &g_lib[i];
         char *id = json_escape(it->id), *ty = json_escape(it->type), *nm = json_escape(it->name);
         char *po = it->poster ? json_escape(it->poster) : xstrdup("null");
-        char *line = str_printf("  {\"id\":%s,\"type\":%s,\"name\":%s,\"poster\":%s,\"added\":%" PRIu64 "}%s\n",
-                                id ? id : "\"\"", ty ? ty : "\"movie\"", nm ? nm : "\"\"", po ? po : "null",
-                                it->added, i + 1 < g_nlib ? "," : "");
-        if (line) append(&buf, &len, &cap, line);
-        free(line); free(id); free(ty); free(nm); free(po);
+        sb_printf(&b, "  {\"id\":%s,\"type\":%s,\"name\":%s,\"poster\":%s,\"added\":%" PRIu64,
+                  id ? id : "\"\"", ty ? ty : "\"movie\"", nm ? nm : "\"\"", po ? po : "null", it->added);
+        meta_write(&b, &it->meta);
+        sb_printf(&b, "}%s\n", i + 1 < g_nlib ? "," : "");
+        free(id); free(ty); free(nm); free(po);
     }
-    append(&buf, &len, &cap, "]\n");
+    sb_append(&b, "]\n");
     char *path = data_path("library.json");
-    if (path) file_write_all(path, buf, len);
+    if (path && b.s) file_write_all(path, b.s, b.len);
     free(path);
-    free(buf);
-}
-
-int library_has(const char *id) {
-    if (!id) return 0;
-    for (int i = 0; i < g_nlib; i++)
-        if (strcmp(g_lib[i].id, id) == 0) return 1;
-    return 0;
+    sb_free(&b);
 }
 
 #define MAX_OPS 500
@@ -407,6 +484,7 @@ static int g_nops = 0;
 
 static void op_free(LibraryOp *o) {
     free(o->id); free(o->type); free(o->name); free(o->poster);
+    libmeta_free(&o->meta);
     memset(o, 0, sizeof(*o));
 }
 
@@ -416,8 +494,10 @@ static void ops_save(void) {
     for (int i = 0; i < g_nops; i++) {
         char *id = json_escape(g_ops[i].id), *ty = json_escape(g_ops[i].type), *nm = json_escape(g_ops[i].name);
         char *po = g_ops[i].poster ? json_escape(g_ops[i].poster) : xstrdup("null");
-        sb_printf(&b, "%s{\"id\":%s,\"type\":%s,\"name\":%s,\"poster\":%s,\"add\":%s,\"at\":%" PRIu64 "}",
+        sb_printf(&b, "%s{\"id\":%s,\"type\":%s,\"name\":%s,\"poster\":%s,\"add\":%s,\"at\":%" PRIu64,
                   i ? "," : "", id, ty, nm, po, g_ops[i].add ? "true" : "false", g_ops[i].at);
+        meta_write(&b, &g_ops[i].meta);
+        sb_append(&b, "}");
         free(id); free(ty); free(nm); free(po);
     }
     sb_append(&b, "]\n");
@@ -446,14 +526,15 @@ static void ops_load(void) {
         o->poster = xstrdup(json_str(e, "poster"));
         o->add = json_bool(e, "add", 1);
         o->at = (uint64_t)json_num(e, "at", 0);
+        meta_read(e, &o->meta);
     }
     json_free(root);
 }
 
-static void ops_record(const char *id, const char *type, const char *name, const char *poster, int add) {
+static void ops_record(const LibraryItem *it, int add) {
     /* collapse with an earlier op on the same id */
     for (int i = 0; i < g_nops; i++) {
-        if (strcmp(g_ops[i].id, id) == 0) {
+        if (strcmp(g_ops[i].id, it->id) == 0) {
             op_free(&g_ops[i]);
             memmove(&g_ops[i], &g_ops[i + 1], sizeof(LibraryOp) * (size_t)(g_nops - i - 1));
             g_nops--;
@@ -468,12 +549,14 @@ static void ops_record(const char *id, const char *type, const char *name, const
         memset(&g_ops[g_nops], 0, sizeof(LibraryOp));
     }
     LibraryOp *o = &g_ops[g_nops++];
-    o->id = xstrdup(id);
-    o->type = xstrdup(type ? type : "movie");
-    o->name = xstrdup(name);
-    o->poster = xstrdup(poster);
+    o->id = xstrdup(it->id);
+    o->type = xstrdup(it->type ? it->type : "movie");
+    o->name = xstrdup(it->name);
+    o->poster = xstrdup(it->poster);
     o->add = add;
     o->at = epoch_ms();
+    libmeta_copy(&o->meta, &it->meta);
+    if (add && !o->meta.added_at) o->meta.added_at = o->at;
     ops_save();
 }
 
@@ -492,20 +575,33 @@ void library_pending_drop(int n) {
     ops_save();
 }
 
-static void lib_add_raw(const char *id, const char *type, const char *name, const char *poster) {
-    if (g_nlib == MAX_LIBRARY || library_has(id)) return;
+/* add (or refresh, keeping its place) an item */
+static void lib_put(const char *id, const char *type, const char *name, const char *poster, const LibMeta *meta) {
+    for (int i = 0; i < g_nlib; i++) {
+        if (strcmp(g_lib[i].id, id) != 0) continue;
+        LibraryItem *it = &g_lib[i];
+        free(it->type); free(it->name); free(it->poster);
+        it->type = xstrdup(type ? type : "movie");
+        it->name = xstrdup(name ? name : id);
+        it->poster = xstrdup(poster);
+        libmeta_free(&it->meta);
+        libmeta_copy(&it->meta, meta);
+        return;
+    }
+    if (g_nlib == MAX_LIBRARY) return;
     LibraryItem *it = &g_lib[g_nlib++];
     it->id = xstrdup(id);
     it->type = xstrdup(type ? type : "movie");
     it->name = xstrdup(name ? name : id);
     it->poster = xstrdup(poster);
     it->added = ++g_lib_seq;
+    libmeta_copy(&it->meta, meta);
 }
 
-static void lib_remove_raw(const char *id) {
+static void lib_remove(const char *id) {
     for (int i = 0; i < g_nlib; i++) {
         if (strcmp(g_lib[i].id, id) == 0) {
-            free(g_lib[i].id); free(g_lib[i].type); free(g_lib[i].name); free(g_lib[i].poster);
+            item_free(&g_lib[i]);
             memmove(&g_lib[i], &g_lib[i + 1], sizeof(LibraryItem) * (size_t)(g_nlib - i - 1));
             g_nlib--;
             memset(&g_lib[g_nlib], 0, sizeof(LibraryItem));
@@ -514,39 +610,50 @@ static void lib_remove_raw(const char *id) {
     }
 }
 
-void library_replace(char **ids, char **types, char **names, char **posters, int n) {
+void library_replace_items(const LibraryItem *items, int n) {
     library_free_all();
     for (int i = n - 1; i >= 0; i--) /* input newest first; storage oldest first */
-        if (ids[i]) lib_add_raw(ids[i], types[i], names[i], posters[i]);
+        if (items[i].id) lib_put(items[i].id, items[i].type, items[i].name, items[i].poster, &items[i].meta);
     for (int i = 0; i < g_nops; i++) {
-        if (g_ops[i].add) lib_add_raw(g_ops[i].id, g_ops[i].type, g_ops[i].name, g_ops[i].poster);
-        else lib_remove_raw(g_ops[i].id);
+        if (g_ops[i].add) lib_put(g_ops[i].id, g_ops[i].type, g_ops[i].name, g_ops[i].poster, &g_ops[i].meta);
+        else lib_remove(g_ops[i].id);
     }
     library_save();
 }
 
-int library_toggle(const char *id, const char *type, const char *name, const char *poster) {
-    if (!id) return 0;
-    ops_record(id, type, name, poster, !library_has(id));
-    for (int i = 0; i < g_nlib; i++) {
-        if (strcmp(g_lib[i].id, id) == 0) {
-            free(g_lib[i].id); free(g_lib[i].type); free(g_lib[i].name); free(g_lib[i].poster);
-            memmove(&g_lib[i], &g_lib[i + 1], sizeof(LibraryItem) * (size_t)(g_nlib - i - 1));
-            g_nlib--;
-            memset(&g_lib[g_nlib], 0, sizeof(LibraryItem));
-            library_save();
-            return 0;
-        }
+void library_apply(const LibraryItem *it, int remove) {
+    if (!it || !it->id) return;
+    /* a local change not yet pushed wins over the server's older event */
+    for (int i = 0; i < g_nops; i++) if (strcmp(g_ops[i].id, it->id) == 0) return;
+    if (remove) lib_remove(it->id);
+    else lib_put(it->id, it->type, it->name, it->poster, &it->meta);
+}
+
+int library_toggle_item(const LibraryItem *proto) {
+    if (!proto || !proto->id) return 0;
+    int add = !library_has(proto->id);
+    ops_record(proto, add);
+    if (!add) lib_remove(proto->id);
+    else {
+        LibMeta m;
+        libmeta_copy(&m, &proto->meta);
+        if (!m.added_at) m.added_at = epoch_ms();
+        lib_put(proto->id, proto->type, proto->name, proto->poster, &m);
+        libmeta_free(&m);
     }
-    if (g_nlib == MAX_LIBRARY) return 0;
-    LibraryItem *it = &g_lib[g_nlib++];
-    it->id = xstrdup(id);
-    it->type = xstrdup(type ? type : "movie");
-    it->name = xstrdup(name ? name : id);
-    it->poster = xstrdup(poster);
-    it->added = ++g_lib_seq;
     library_save();
-    return 1;
+    return add;
+}
+
+int library_toggle(const char *id, const char *type, const char *name, const char *poster) {
+    LibraryItem p;
+    memset(&p, 0, sizeof p);
+    p.id = (char *)id;
+    p.type = (char *)type;
+    p.name = (char *)name;
+    p.poster = (char *)poster;
+    libmeta_init(&p.meta);
+    return library_toggle_item(&p);
 }
 
 int library_list(const LibraryItem **out, int max) {

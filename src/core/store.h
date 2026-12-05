@@ -2,6 +2,7 @@
 #define NUVIO_STORE_H
 
 #include <stdint.h>
+#include "common.h"
 
 #define DEFAULT_ADDON_URL "https://v3-cinemeta.strem.io/manifest.json"
 
@@ -52,15 +53,34 @@ int progress_continue_list(const Progress **out, int max);
 void progress_free_all(void);
 
 /* Library / watchlist (DATA_DIR/library.json) */
+
+/* Everything the Nuvio library keeps for an item beyond its title and poster, so an item
+ * written back by VitaNuvio keeps all of it (the upsert replaces the whole row). */
+typedef struct {
+    char *background, *description, *release_info, *addon_base_url, *poster_shape;
+    char *genres_json;     /* JSON array text, e.g. ["Drama","Thriller"] */
+    double imdb_rating;    /* < 0: none */
+    uint64_t added_at;     /* epoch ms (0 unknown) */
+} LibMeta;
+void libmeta_init(LibMeta *m);
+void libmeta_copy(LibMeta *dst, const LibMeta *src);
+void libmeta_free(LibMeta *m);
+char *genres_csv_to_json(const char *csv);   /* "Drama, Thriller" -> ["Drama","Thriller"] */
+/* append ,"background":...,"genres":[...] for the fields that are set (Nuvio API names) */
+void library_meta_json(StrBuf *b, const LibMeta *m);
+
 typedef struct {
     char *id, *type, *name, *poster;
     uint64_t added;   /* sequence, higher = newer */
+    LibMeta meta;
 } LibraryItem;
 
 void library_load(void);
 void library_save(void);
 int library_has(const char *id);
 int library_toggle(const char *id, const char *type, const char *name, const char *poster); /* new state */
+int library_toggle_item(const LibraryItem *proto);   /* same, keeping proto's metadata; returns new state */
+const LibraryItem *library_get(const char *id);
 int library_list(const LibraryItem **out, int max);  /* newest first */
 void library_free_all(void);
 /* Pending changes made while signed in, pushed on next sync */
@@ -68,11 +88,14 @@ typedef struct {
     char *id, *type, *name, *poster;
     int add;
     uint64_t at;   /* epoch ms */
+    LibMeta meta;
 } LibraryOp;
 int library_pending(const LibraryOp **out);
 void library_pending_drop(int n);          /* remove the first n (pushed) ops */
-/* Replace local library with server snapshot (newest first), then re-apply pending ops. */
-void library_replace(char **ids, char **types, char **names, char **posters, int n);
+/* Replace local library with a server snapshot (newest first), then re-apply pending ops. */
+void library_replace_items(const LibraryItem *items, int n);
+/* Apply one server delta event (no pending op is recorded). Call library_save() after a batch. */
+void library_apply(const LibraryItem *it, int remove);
 
 /* Watched history (from server + local completions) */
 void watched_load(void);
