@@ -1,0 +1,6 @@
+[submodule "deps/astro"]
+	path = deps/astro
+	url = https://github.com/dadcapgamer/astro.git
+[submodule "deps/libwebp"]
+	path = deps/libwebp
+	url = https://github.com/webmproject/libwebp.git

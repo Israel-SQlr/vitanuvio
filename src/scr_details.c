@@ -1,0 +1,443 @@
+/* Details (Aurora): the title's artwork fills the screen behind poster, name,
+ * facts and synopsis, with Play and My List. Series add a season picker and an
+ * episode shelf; moving down slides the page up to them. */
+#include "vn.h"
+#include "account.h"
+#include "jobs.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_SEASONS 128
+#define POSTER_W 152
+#define POSTER_H 228
+#define THUMB_W  192
+#define THUMB_H  108
+#define EP_GAP   AS_U(3)
+#define EP_VIS   (896.0f / (THUMB_W + EP_GAP))
+#define PAGE_UP  (POSTER_H + AS_U(3))
+
+typedef enum { ST_LOADING, ST_READY, ST_FAILED } State;
+enum { Z_ACTIONS, Z_SEASONS, Z_EPISODES };
+
+typedef struct {
+    VnScreen base;
+    char *type, *id, *name, *poster;
+    Meta *meta;
+    State state;
+    int seasons[MAX_SEASONS];
+    int nseasons, season_idx;
+    int zone, action;
+    AsList eps;
+    int *ep_index;        /* indexes into meta->videos for the current season */
+    char **ep_titles, **ep_metas;
+    int nep;
+} Details;
+
+typedef struct {
+    Details *d;
+    char *type, *id;
+    AddonRef refs[MAX_ADDONS];
+    int nrefs;
+    Meta *result;
+} MetaJob;
+
+static void meta_work(void *ud) {
+    MetaJob *j = ud;
+    for (int i = 0; i < j->nrefs && !j->result; i++) {
+        Addon stub;
+        addonref_stub(&j->refs[i], &stub);
+        j->result = addon_fetch_meta(&stub, j->type, j->id);
+    }
+}
+
+static int episodic(Details *d) { return d->meta && d->meta->nvideos > 0; }
+static const char *cur_name(Details *d) { return d->meta && d->meta->name ? d->meta->name : d->name; }
+static const char *cur_poster(Details *d) { return d->meta && d->meta->poster ? d->meta->poster : d->poster; }
+
+static void ep_label(const Video *v, char *out, size_t n) {
+    if (v->season > 0) snprintf(out, n, "S%dE%d", v->season, v->episode);
+    else snprintf(out, n, "Special %d", v->episode);
+}
+
+static void free_season(Details *d) {
+    for (int i = 0; i < d->nep; i++) { free(d->ep_titles[i]); free(d->ep_metas[i]); }
+    free(d->ep_index); free(d->ep_titles); free(d->ep_metas);
+    d->ep_index = NULL; d->ep_titles = d->ep_metas = NULL;
+    d->nep = 0;
+}
+
+static void load_season(Details *d, int sel) {
+    free_season(d);
+    if (!episodic(d) || !d->nseasons) return;
+    int s = d->seasons[d->season_idx], n = 0;
+    for (int i = 0; i < d->meta->nvideos; i++) if (d->meta->videos[i].season == s) n++;
+    d->ep_index = calloc((size_t)n + 1, sizeof(int));
+    d->ep_titles = calloc((size_t)n + 1, sizeof(char *));
+    d->ep_metas = calloc((size_t)n + 1, sizeof(char *));
+    if (!d->ep_index || !d->ep_titles || !d->ep_metas) return;
+    for (int i = 0; i < d->meta->nvideos; i++) {
+        Video *v = &d->meta->videos[i];
+        if (v->season != s) continue;
+        d->ep_index[d->nep] = i;
+        d->ep_titles[d->nep] = str_printf("%d. %s", v->episode, v->title && *v->title ? v->title : "Episode");
+        char lab[32];
+        ep_label(v, lab, sizeof(lab));
+        const Progress *p = progress_get(v->id);
+        if (watched_has(d->id, v->season, v->episode)) d->ep_metas[d->nep] = str_printf("%s  \xC2\xB7  Watched", lab);
+        else if (p && p->duration_ms && p->position_ms > 30000) {
+            uint64_t left = p->duration_ms > p->position_ms ? p->duration_ms - p->position_ms : 0;
+            d->ep_metas[d->nep] = str_printf("%s  \xC2\xB7  %d min left", lab, (int)(left / 60000));
+        } else if (v->released && *v->released) d->ep_metas[d->nep] = str_printf("%s  \xC2\xB7  %.10s", lab, v->released);
+        else d->ep_metas[d->nep] = xstrdup(lab);
+        d->nep++;
+    }
+    as_list_set(&d->eps, d->nep, AS_CLAMP(sel, 0, d->nep ? d->nep - 1 : 0));
+    d->eps.scroll_target = AS_MAX(0.f, d->eps.index - 1.f);
+}
+
+static void compute_seasons(Details *d) {
+    d->nseasons = 0;
+    if (!d->meta) return;
+    for (int i = 0; i < d->meta->nvideos && d->nseasons < MAX_SEASONS; i++) {
+        int s = d->meta->videos[i].season, found = 0;
+        for (int k = 0; k < d->nseasons; k++) if (d->seasons[k] == s) { found = 1; break; }
+        if (!found) d->seasons[d->nseasons++] = s;
+    }
+    /* specials last */
+    if (d->nseasons > 1 && d->seasons[0] == 0) {
+        memmove(d->seasons, d->seasons + 1, sizeof(int) * (size_t)(d->nseasons - 1));
+        d->seasons[d->nseasons - 1] = 0;
+    }
+    d->season_idx = 0;
+    int sel = 0;
+    const Progress *p = progress_latest_for_meta(d->id);
+    if (p) {
+        for (int i = 0; i < d->meta->nvideos; i++) {
+            if (strcmp(d->meta->videos[i].id, p->video_id) != 0) continue;
+            int s = d->meta->videos[i].season;
+            for (int k = 0; k < d->nseasons; k++) if (d->seasons[k] == s) d->season_idx = k;
+            for (int v = 0; v < i; v++) if (d->meta->videos[v].season == s) sel++;
+            break;
+        }
+    }
+    load_season(d, sel);
+}
+
+static void meta_done(void *ud) {
+    MetaJob *j = ud;
+    Details *d = j->d;
+    if (vn_screen_release(&d->base)) {
+        if (j->result) {
+            d->meta = j->result;
+            j->result = NULL;
+            d->state = ST_READY;
+            compute_seasons(d);
+        } else d->state = ST_FAILED;
+    }
+    meta_free(j->result);
+    for (int i = 0; i < j->nrefs; i++) addonref_free(&j->refs[i]);
+    free(j->type);
+    free(j->id);
+    free(j);
+}
+
+/* ------------------------------------------------------------------ actions */
+
+static void base_ctx(Details *d, PlayCtx *c) {
+    memset(c, 0, sizeof(*c));
+    c->type = xstrdup(d->type);
+    c->meta_id = xstrdup(d->id);
+    c->name = xstrdup(cur_name(d));
+    c->poster = xstrdup(cur_poster(d));
+}
+
+static void play_movie(Details *d) {
+    PlayCtx c;
+    base_ctx(d, &c);
+    c.video_id = xstrdup(d->id);
+    vn_push(scr_streams_create(&c, NULL, NULL, 0));
+    playctx_clear(&c);
+}
+
+static void play_episode(Details *d, Video *v) {
+    PlayCtx c;
+    base_ctx(d, &c);
+    char label[32];
+    ep_label(v, label, sizeof(label));
+    c.video_id = xstrdup(v->id);
+    c.ep_label = xstrdup(label);
+    c.ep_title = xstrdup(v->title);
+    int start = (int)(v - d->meta->videos);
+    for (int i = start + 1; i < d->meta->nvideos && c.nq < PLAYCTX_MAX_QUEUE; i++) {
+        Video *nv = &d->meta->videos[i];
+        if (nv->season == 0 && v->season != 0) break;
+        char nl[32];
+        ep_label(nv, nl, sizeof(nl));
+        playctx_queue_add(&c, nv->id, nl, nv->title);
+    }
+    vn_push(scr_streams_create(&c, NULL, NULL, 0));
+    playctx_clear(&c);
+}
+
+static Video *primary_episode(Details *d, int *resume) {
+    *resume = 0;
+    if (!episodic(d)) return NULL;
+    const Progress *p = progress_latest_for_meta(d->id);
+    if (p) {
+        for (int i = 0; i < d->meta->nvideos; i++) {
+            if (strcmp(d->meta->videos[i].id, p->video_id) != 0) continue;
+            int finished = p->duration_ms && p->position_ms > p->duration_ms * 9 / 10;
+            if (!finished) { *resume = p->position_ms > 30000; return &d->meta->videos[i]; }
+            if (i + 1 < d->meta->nvideos) return &d->meta->videos[i + 1];
+        }
+    }
+    for (int i = 0; i < d->meta->nvideos; i++)
+        if (d->meta->videos[i].season > 0) return &d->meta->videos[i];
+    return &d->meta->videos[0];
+}
+
+static void do_primary(Details *d) {
+    if (d->state == ST_LOADING && strcmp(d->type, "movie") != 0) return;
+    if (episodic(d)) {
+        int resume;
+        Video *v = primary_episode(d, &resume);
+        if (v) play_episode(d, v);
+    } else play_movie(d);
+}
+
+static void toggle_library(Details *d) {
+    int on = library_toggle(d->id, d->type, cur_name(d), cur_poster(d));
+    account_changed();
+    g_local_version++;
+    if (on) vn_toast_ok("Added to My List");
+    else vn_toast("Removed from My List");
+}
+
+static void primary_label(Details *d, char *out, size_t n) {
+    if (episodic(d)) {
+        int resume;
+        Video *v = primary_episode(d, &resume);
+        char lab[32] = "";
+        if (v) ep_label(v, lab, sizeof(lab));
+        snprintf(out, n, "%s %s", resume ? "Resume" : "Play", lab);
+        return;
+    }
+    const Progress *p = progress_get(d->id);
+    if (p && p->duration_ms && p->position_ms > 30000 && p->position_ms < p->duration_ms * 9 / 10) {
+        char t[16];
+        format_time(t, sizeof(t), p->position_ms);
+        snprintf(out, n, "Resume from %s", t);
+    } else snprintf(out, n, "Play");
+}
+
+/* ------------------------------------------------------------------ drawing */
+
+static AsGesture ep_item(int i, AsRect r, bool focused, void *user) {
+    Details *d = user;
+    Video *v = &d->meta->videos[d->ep_index[i]];
+    AsArt a = vn_cover_art(v->thumbnail, THUMB_W, THUMB_H, d->ep_titles[i], d->ep_metas[i]);
+    const Progress *p = progress_get(v->id);
+    if (p && p->duration_ms && p->position_ms > 30000) a.progress = (float)p->position_ms / (float)p->duration_ms;
+    AsGesture g = as_cover(as_idx(as_id("vn.det.ep"), i), r, (float)THUMB_W / THUMB_H, &a, focused);
+    if (watched_has(d->id, v->season, v->episode))
+        as_badge(r.x + AS_U(1), r.y + AS_U(1) + AS_H_BADGE * 0.5f, "WATCHED", false, AS_AL_LEFT);
+    return g;
+}
+
+static void facts_line(Details *d, char *out, size_t n) {
+    out[0] = 0;
+    const Meta *m = d->meta;
+    if (!m) { snprintf(out, n, "%s", !strcmp(d->type, "series") ? "Series" : !strcmp(d->type, "movie") ? "Movie" : vn_type_label(d->type)); return; }
+    size_t l = 0;
+#define ADD(...) do { if (l < n) { if (l) l += (size_t)snprintf(out + l, n - l, "  \xC2\xB7  "); if (l < n) l += (size_t)snprintf(out + l, n - l, __VA_ARGS__); } } while (0)
+    if (m->release && *m->release) ADD("%.4s", m->release);
+    if (m->runtime && *m->runtime) ADD("%s", m->runtime);
+    if (episodic(d) && d->nseasons) ADD("%d season%s", d->nseasons - (d->seasons[d->nseasons - 1] == 0 && d->nseasons > 1), d->nseasons - (d->seasons[d->nseasons - 1] == 0 && d->nseasons > 1) == 1 ? "" : "s");
+    if (m->rating && *m->rating) ADD("IMDb %s", m->rating);
+    if (m->genres && *m->genres) ADD("%s", m->genres);
+#undef ADD
+}
+
+static void details_frame(VnScreen *s) {
+    Details *d = (Details *)s;
+    bool has_eps = episodic(d) && d->nep > 0;
+    bool input = !vn_text_active();
+    if (input) {
+        if (as_pressed(AS_BACK)) { vn_pop(); input = false; }
+        if (as_pressed(AS_SQUARE)) toggle_library(d);
+    }
+    if (input) {
+        if (d->zone == Z_ACTIONS) {
+            if (as_nav(AS_LEFT)) d->action = 0;
+            if (as_nav(AS_RIGHT)) d->action = 1;
+            if (as_nav(AS_DOWN) && has_eps) d->zone = d->nseasons > 1 ? Z_SEASONS : Z_EPISODES;
+            if (as_pressed(AS_CONFIRM)) { if (d->action == 0) do_primary(d); else toggle_library(d); }
+        } else if (d->zone == Z_SEASONS) {
+            int old = d->season_idx;
+            if (as_nav(AS_LEFT) && d->season_idx > 0) d->season_idx--;
+            if (as_nav(AS_RIGHT) && d->season_idx < d->nseasons - 1) d->season_idx++;
+            if (old != d->season_idx) load_season(d, 0);
+            if (as_nav(AS_UP)) d->zone = Z_ACTIONS;
+            if (as_nav(AS_DOWN) || as_pressed(AS_CONFIRM)) d->zone = Z_EPISODES;
+        } else {
+            as_list_nav(&d->eps, true, EP_VIS);
+            if (as_nav(AS_UP)) d->zone = d->nseasons > 1 ? Z_SEASONS : Z_ACTIONS;
+            if (as_pressed(AS_CONFIRM) && d->nep) play_episode(d, &d->meta->videos[d->ep_index[d->eps.index]]);
+            /* L / R jump between seasons */
+            int dir = as_nav(AS_L) ? -1 : as_nav(AS_R) ? 1 : 0;
+            if (dir && d->season_idx + dir >= 0 && d->season_idx + dir < d->nseasons) { d->season_idx += dir; load_season(d, 0); }
+        }
+    }
+    if (!has_eps) d->zone = Z_ACTIONS;
+
+    /* backdrop */
+    const char *bg = d->meta && d->meta->background ? d->meta->background : cur_poster(d);
+    const AsImage *img = img_get(bg, 640);
+    float fade = as_spring(as_id("vn.det.fade"), img ? 1.f : 0.f, AS_SPRING_GLIDE);
+    AsArt pa = vn_cover_art(cur_poster(d), POSTER_W, POSTER_H, cur_name(d), NULL);
+    as_ambient(img ? as_image_color(img) : as_art_color(&pa));
+    as_backdrop();
+    if (img) {
+        vn_image_cover(img, as_screen(), 0.55f * fade);
+        AsColor top = TH->bg_top, bot = TH->bg_bottom;
+        as_fill_4(as_rect(0, 0, 640, AS_SCREEN_H), 0, as_alpha(top, 0.85f), as_alpha(top, 0), as_alpha(bot, 0.9f), as_alpha(bot, 0));
+        as_fill_v(as_rect(0, 280, AS_SCREEN_W, AS_SCREEN_H - 280), 0, as_alpha(bot, 0), as_alpha(bot, 0.95f));
+        as_fill_v(as_rect(0, 0, AS_SCREEN_W, 96), 0, as_alpha(top, 0.85f), as_alpha(top, 0));
+    }
+
+    float page = as_spring(as_id("vn.det.page"), d->zone == Z_ACTIONS ? 0.f : -PAGE_UP, AS_SPRING_GLIDE);
+    AsRect body = as_frame_body();
+    as_clip_push(as_rect(0, AS_U(10), AS_SCREEN_W, as_bottom(body) - AS_U(10)));
+
+    /* poster + info */
+    float top = roundf(body.y + page);
+    AsRect pr = as_rect(body.x, top, POSTER_W, POSTER_H);
+    as_elevation(pr, AS_R_MD, AS_ELEV_3);
+    as_art(pr, AS_R_MD, &pa);
+    float x = as_right(pr) + AS_U(4), w = as_right(body) - x;
+    float y = top;
+    as_txt_fit(AS_T_DISPLAY, cur_name(d) ? cur_name(d) : "", x, y, w, TH->text, AS_AL_LEFT);
+    y += as_txt_h(AS_T_DISPLAY);
+    char facts[300];
+    facts_line(d, facts, sizeof(facts));
+    as_txt_fit(AS_T_CALLOUT, facts, x, y, w, TH->text2, AS_AL_LEFT);
+    y += as_txt_h(AS_T_CALLOUT) + AS_U(1);
+    if (d->state == ST_LOADING) {
+        as_spinner(x + AS_U(3), y + AS_U(2), AS_U(3), TH->text2);
+    } else if (d->state == ST_FAILED) {
+        as_txt_wrap(AS_T_CALLOUT, "Details aren't available from your add-ons right now. You can still look for streams.", x, y, w, TH->text3, AS_AL_LEFT, 2);
+    } else if (d->meta && d->meta->description) {
+        bool cast = d->meta->cast && *d->meta->cast && !has_eps;
+        as_txt_wrap(AS_T_CALLOUT, d->meta->description, x, y, w, TH->text2, AS_AL_LEFT, cast ? 2 : 3);
+    }
+    y = top + POSTER_H - AS_H_BUTTON;
+    if (d->meta && d->meta->cast && *d->meta->cast && !has_eps) {
+        char cast[300];
+        snprintf(cast, sizeof(cast), "Starring %s", d->meta->cast);
+        as_txt_fit(AS_T_META, cast, x, y - as_txt_h(AS_T_META) - AS_U(2), w, TH->text3, AS_AL_LEFT);
+    }
+    char plabel[64];
+    primary_label(d, plabel, sizeof(plabel));
+    int inlib = library_has(d->id);
+    AsButtonSpec play = { plabel, as_icon_play, AS_NO_BTN, AS_BTN_PRIMARY, d->state == ST_LOADING && strcmp(d->type, "movie") != 0, false };
+    AsButtonSpec lib = { inlib ? "In My List" : "My List", inlib ? as_icon_heart_fill : as_icon_heart, AS_NO_BTN, AS_BTN_SECONDARY, false, false };
+    AsRect b1 = as_rect(x, y, as_button_w(&play), AS_H_BUTTON);
+    AsRect b2 = as_rect(as_right(b1) + AS_U(2), y, as_button_w(&lib), AS_H_BUTTON);
+    if (as_button(as_id("vn.det.play"), b1, &play, d->zone == Z_ACTIONS && d->action == 0) == AS_G_TAP) { d->zone = Z_ACTIONS; d->action = 0; do_primary(d); }
+    if (as_button(as_id("vn.det.lib"), b2, &lib, d->zone == Z_ACTIONS && d->action == 1) == AS_G_TAP) { d->zone = Z_ACTIONS; d->action = 1; toggle_library(d); }
+
+    /* seasons + episodes */
+    if (has_eps) {
+        float sy = top + POSTER_H + AS_U(3);
+        AsRect cr = as_rect(body.x, sy, body.w, AS_H_CHIP);
+        float cx = cr.x;
+        float chip_scroll = 0;
+        {   /* keep the current season's chip in view */
+            float acc = 0, want = 0;
+            for (int k = 0; k < d->nseasons; k++) {
+                char t[32];
+                if (d->seasons[k] == 0) snprintf(t, sizeof(t), "Specials"); else snprintf(t, sizeof(t), "Season %d", d->seasons[k]);
+                float cw = as_chip_w(t);
+                if (k == d->season_idx) want = acc + cw;
+                acc += cw + AS_U(1);
+            }
+            chip_scroll = as_spring(as_id("vn.det.chips"), AS_MAX(0.f, want - cr.w + AS_U(2)), AS_SPRING_GLIDE);
+        }
+        for (int k = 0; k < d->nseasons; k++) {
+            char t[32];
+            if (d->seasons[k] == 0) snprintf(t, sizeof(t), "Specials"); else snprintf(t, sizeof(t), "Season %d", d->seasons[k]);
+            float cw = as_chip_w(t);
+            AsRect r = as_rect(roundf(cx - chip_scroll), sy, cw, AS_H_CHIP);
+            cx += cw + AS_U(1);
+            if (as_right(r) < 0 || r.x > AS_SCREEN_W) continue;
+            if (as_chip(as_idx(as_id("vn.det.chip"), k), r, t, k == d->season_idx, d->zone == Z_SEASONS && k == d->season_idx) == AS_G_TAP) {
+                d->zone = Z_SEASONS;
+                if (k != d->season_idx) { d->season_idx = k; load_season(d, 0); }
+            }
+        }
+        float ey = sy + AS_H_CHIP + AS_U(2);
+        float eh = THUMB_H + AS_U(1) + 24 + 20;
+        if (d->nep) {
+            AsHit hit = as_shelf(as_id("vn.det.shelf"), as_rect(body.x, ey, body.w, eh), &d->eps, THUMB_W, EP_GAP, d->zone == Z_EPISODES, ep_item, d);
+            if (hit.gesture == AS_G_TAP) {
+                if (d->zone == Z_EPISODES && hit.index == d->eps.index) play_episode(d, &d->meta->videos[d->ep_index[hit.index]]);
+                else { d->zone = Z_EPISODES; as_list_focus(&d->eps, hit.index, EP_VIS); }
+            }
+            Video *v = &d->meta->videos[d->ep_index[AS_CLAMP(d->eps.index, 0, d->nep - 1)]];
+            if (v->overview && *v->overview && d->zone == Z_EPISODES)
+                as_txt_wrap(AS_T_CALLOUT, v->overview, body.x, ey + eh + AS_U(1), body.w, TH->text2, AS_AL_LEFT, 2);
+        }
+    }
+    as_clip_pop();
+
+    AsRect bar = as_frame_top();
+    vn_back_title(bar, d->zone == Z_ACTIONS ? "" : cur_name(d), NULL);
+
+    AsHint h[4];
+    int nh = 0;
+    if (d->zone == Z_EPISODES) { h[nh++] = (AsHint){ AS_L, AS_R, "Season" }; h[nh++] = (AsHint){ AS_CONFIRM, 0, "Play episode" }; }
+    else if (d->zone == Z_SEASONS) h[nh++] = (AsHint){ AS_CONFIRM, 0, "Episodes" };
+    else h[nh++] = (AsHint){ AS_CONFIRM, 0, d->action == 0 ? "Play" : "Select" };
+    h[nh++] = (AsHint){ AS_SQUARE, 0, inlib ? "Remove from My List" : "Add to My List" };
+    h[nh++] = (AsHint){ AS_BACK, 0, "Back" };
+    as_hints(as_frame_hints(), h, nh);
+}
+
+static void details_resume(VnScreen *s) {
+    Details *d = (Details *)s;
+    if (episodic(d)) load_season(d, d->eps.index);   /* refresh progress captions */
+}
+
+static void details_destroy(VnScreen *s) {
+    Details *d = (Details *)s;
+    free_season(d);
+    meta_free(d->meta);
+    free(d->type); free(d->id); free(d->name); free(d->poster);
+}
+
+VnScreen *scr_details_create(const char *type, const char *id, const char *name, const char *poster) {
+    Details *d = calloc(1, sizeof(Details));
+    if (!d) return NULL;
+    d->base.frame = details_frame;
+    d->base.resume = details_resume;
+    d->base.destroy = details_destroy;
+    d->type = xstrdup(type ? type : "movie");
+    d->id = xstrdup(id);
+    d->name = xstrdup(name);
+    d->poster = xstrdup(poster);
+    d->state = ST_LOADING;
+    MetaJob *j = calloc(1, sizeof(MetaJob));
+    if (j) {
+        j->d = d;
+        j->type = xstrdup(d->type);
+        j->id = xstrdup(d->id);
+        for (int i = 0; i < g_naddons; i++)
+            if (addon_supports(g_addons[i], "meta", d->type, d->id)) j->refs[j->nrefs++] = addonref_make(g_addons[i]);
+        vn_screen_retain(&d->base);
+        jobs_submit(meta_work, meta_done, j);
+    } else d->state = ST_FAILED;
+    return &d->base;
+}

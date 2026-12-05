@@ -1,0 +1,438 @@
+#include "sync.h"
+#include "common.h"
+#include "json.h"
+#include "net.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define MAX_RESP (8 * 1024 * 1024)
+#define CLIENT_ID "vitanuvio"
+
+void session_copy(Session *dst, const Session *src) {
+    memset(dst, 0, sizeof(*dst));
+    dst->access_token = xstrdup(src->access_token);
+    dst->refresh_token = xstrdup(src->refresh_token);
+    dst->email = xstrdup(src->email);
+    dst->user_id = xstrdup(src->user_id);
+    dst->expires_at = src->expires_at;
+    dst->profile = src->profile;
+}
+
+void session_clear(Session *s) {
+    free(s->access_token); free(s->refresh_token); free(s->email); free(s->user_id);
+    memset(s, 0, sizeof(*s));
+}
+
+int session_valid(const Session *s) {
+    return s && s->refresh_token && *s->refresh_token;
+}
+
+char *api_error_message(const char *body, int status) {
+    JNode *r = body ? json_parse(body, strlen(body)) : NULL;
+    const char *keys[] = { "error_description", "msg", "message", "error" };
+    for (int i = 0; r && i < 4; i++) {
+        const char *m = json_str(r, keys[i]);
+        if (m && *m) {
+            char *out = xstrdup(m);
+            json_free(r);
+            return out;
+        }
+    }
+    json_free(r);
+    if (status == 400 || status == 401) return xstrdup("Wrong email or password");
+    if (status == 429) return xstrdup("Too many attempts. Try again in a minute");
+    if (status < 0) return xstrdup("Can't reach the Nuvio server. Check your Wi-Fi");
+    return str_printf("Server error (%d)", status);
+}
+
+/* ------------------------------------------------------------------ */
+/* auth                                                               */
+
+static int parse_session(const char *body, Session *out) {
+    JNode *r = json_parse(body, strlen(body));
+    const char *at = json_str(r, "access_token");
+    const char *rt = json_str(r, "refresh_token");
+    if (!at || !rt) { json_free(r); return -1; }
+    free(out->access_token);
+    free(out->refresh_token);
+    out->access_token = xstrdup(at);
+    out->refresh_token = xstrdup(rt);
+    double exp_in = json_num(r, "expires_in", 3600);
+    double exp_at = json_num(r, "expires_at", 0);
+    time_t now = time(NULL);
+    out->expires_at = exp_at > 0 ? (uint64_t)exp_at : (uint64_t)now + (uint64_t)exp_in;
+    JNode *u = json_get(r, "user");
+    if (u) {
+        if (json_str(u, "email")) { free(out->email); out->email = xstrdup(json_str(u, "email")); }
+        if (json_str(u, "id")) { free(out->user_id); out->user_id = xstrdup(json_str(u, "id")); }
+    }
+    json_free(r);
+    return 0;
+}
+
+static int auth_post(const char *path, const char *body, char **resp) {
+    char *url = str_printf("%s/auth/v1/%s", NUVIO_API_BASE, path);
+    HttpHeader h[] = { { "apikey", NUVIO_API_KEY }, { "Content-Type", "application/json" } };
+    size_t len = 0;
+    int st = http_request("POST", url, h, 2, body, strlen(body), resp, &len, MAX_RESP);
+    free(url);
+    return st;
+}
+
+int api_sign_in(const char *email, const char *password, int create_account, Session *out,
+                char *err, int errlen) {
+    char *e = json_escape(email), *p = json_escape(password);
+    char *body = str_printf("{\"email\":%s,\"password\":%s}", e, p);
+    free(e);
+    /* scrub the password copy */
+    if (p) { memset(p, 0, strlen(p)); free(p); }
+    char *resp = NULL;
+    int st = auth_post(create_account ? "signup" : "token?grant_type=password", body, &resp);
+    memset(body, 0, strlen(body));
+    free(body);
+    int ok = -1;
+    if (st >= 200 && st < 300 && resp) {
+        if (parse_session(resp, out) == 0) {
+            if (!out->email) out->email = xstrdup(email);
+            if (out->profile <= 0) out->profile = 1;
+            ok = 0;
+        } else if (create_account) {
+            snprintf(err, (size_t)errlen, "Account created. Confirm your email, then sign in");
+        } else {
+            snprintf(err, (size_t)errlen, "Unexpected response from server");
+        }
+    } else {
+        char *m = api_error_message(resp, st);
+        snprintf(err, (size_t)errlen, "%s", m ? m : "Sign-in failed");
+        free(m);
+    }
+    free(resp);
+    return ok;
+}
+
+int api_refresh(Session *s, char *err, int errlen) {
+    if (!session_valid(s)) return -1;
+    char *rt = json_escape(s->refresh_token);
+    char *body = str_printf("{\"refresh_token\":%s}", rt);
+    free(rt);
+    char *resp = NULL;
+    int st = auth_post("token?grant_type=refresh_token", body, &resp);
+    free(body);
+    int ok = -1;
+    if (st >= 200 && st < 300 && resp && parse_session(resp, s) == 0) {
+        s->refreshed = 1;
+        ok = 0;
+    } else if (err) {
+        char *m = api_error_message(resp, st);
+        snprintf(err, (size_t)errlen, "%s", m ? m : "Session expired");
+        free(m);
+    }
+    free(resp);
+    return ok;
+}
+
+void api_sign_out(Session *s) {
+    if (!s->access_token) return;
+    char *url = str_printf("%s/auth/v1/logout", NUVIO_API_BASE);
+    char *auth = str_printf("Bearer %s", s->access_token);
+    HttpHeader h[] = { { "apikey", NUVIO_API_KEY }, { "Authorization", auth } };
+    char *resp = NULL;
+    http_request("POST", url, h, 2, "", 0, &resp, NULL, 65536);
+    free(resp);
+    free(url);
+    free(auth);
+}
+
+/* ------------------------------------------------------------------ */
+/* authenticated requests with transparent token refresh              */
+
+static int ensure_fresh(Session *s) {
+    time_t now = time(NULL);
+    if (s->access_token && s->expires_at > (uint64_t)now + 60) return 0;
+    return api_refresh(s, NULL, 0);
+}
+
+/* method "POST" with path "rpc/<fn>" or "GET" with a table query path */
+static int rest_call(Session *s, const char *method, const char *path, const char *body, char **resp) {
+    *resp = NULL;
+    if (ensure_fresh(s) != 0 && !s->access_token) return 401;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        char *url = str_printf("%s/rest/v1/%s", NUVIO_API_BASE, path);
+        char *auth = str_printf("Bearer %s", s->access_token ? s->access_token : "");
+        HttpHeader h[] = { { "apikey", NUVIO_API_KEY }, { "Authorization", auth },
+                           { "Content-Type", "application/json" }, { "Accept", "application/json" } };
+        size_t len = 0;
+        int st = http_request(method, url, h, 4, body, body ? strlen(body) : 0, resp, &len, MAX_RESP);
+        free(url);
+        free(auth);
+        if (st == 401 && attempt == 0) {
+            free(*resp);
+            *resp = NULL;
+            if (api_refresh(s, NULL, 0) != 0) return 401;
+            continue;
+        }
+        return st;
+    }
+    return 401;
+}
+
+static int ok_status(int st) { return st >= 200 && st < 300; }
+
+static JNode *rpc_json(Session *s, const char *fn, const char *body, int *status) {
+    char *path = str_printf("rpc/%s", fn);
+    char *resp = NULL;
+    int st = rest_call(s, "POST", path, body ? body : "{}", &resp);
+    free(path);
+    if (status) *status = st;
+    JNode *r = NULL;
+    if (ok_status(st) && resp) r = json_parse(resp, strlen(resp));
+    free(resp);
+    return r;
+}
+
+static int rpc_void(Session *s, const char *fn, const char *body) {
+    char *path = str_printf("rpc/%s", fn);
+    char *resp = NULL;
+    int st = rest_call(s, "POST", path, body, &resp);
+    free(path);
+    free(resp);
+    return ok_status(st) ? 0 : -1;
+}
+
+static int opt_int(const JNode *o, const char *k) {
+    JNode *n = json_get(o, k);
+    return (n && n->type == J_NUM) ? (int)n->num : -1;
+}
+
+/* ------------------------------------------------------------------ */
+
+int api_pull_profiles(Session *s, ApiProfile **out, int *count) {
+    *out = NULL;
+    *count = 0;
+    JNode *r = rpc_json(s, "sync_pull_profiles", "{}", NULL);
+    if (!r || r->type != J_ARR) { json_free(r); return -1; }
+    if (r->len > 0) *out = calloc((size_t)r->len, sizeof(ApiProfile));
+    for (JNode *p = r->child; p && *out; p = p->next) {
+        int idx = opt_int(p, "profile_index");
+        if (idx < 1) continue;
+        ApiProfile *ap = &(*out)[(*count)++];
+        ap->index = idx;
+        ap->name = xstrdup(json_str(p, "name") ? json_str(p, "name") : "Profile");
+        ap->color = xstrdup(json_str(p, "avatar_color_hex"));
+    }
+    json_free(r);
+    return 0;
+}
+
+void api_profiles_free(ApiProfile *p, int n) {
+    if (!p) return;
+    for (int i = 0; i < n; i++) { free(p[i].name); free(p[i].color); }
+    free(p);
+}
+
+int api_pull_addons(Session *s, ApiAddon **out, int *count) {
+    *out = NULL;
+    *count = 0;
+    char *path = str_printf("addons?select=*&profile_id=eq.%d&order=sort_order", s->profile > 0 ? s->profile : 1);
+    char *resp = NULL;
+    int st = rest_call(s, "GET", path, NULL, &resp);
+    free(path);
+    JNode *r = (ok_status(st) && resp) ? json_parse(resp, strlen(resp)) : NULL;
+    free(resp);
+    if (!r || r->type != J_ARR) { json_free(r); return -1; }
+    if (r->len > 0) *out = calloc((size_t)r->len, sizeof(ApiAddon));
+    for (JNode *a = r->child; a && *out; a = a->next) {
+        const char *url = json_str(a, "url");
+        if (!url) continue;
+        ApiAddon *x = &(*out)[(*count)++];
+        x->url = xstrdup(url);
+        x->name = xstrdup(json_str(a, "name"));
+        x->enabled = json_bool(a, "enabled", 1);
+        x->sort_order = opt_int(a, "sort_order");
+    }
+    json_free(r);
+    return 0;
+}
+
+int api_push_addons(Session *s, const ApiAddon *addons, int count) {
+    StrBuf b = { 0 };
+    sb_printf(&b, "{\"p_profile_id\":%d,\"p_addons\":[", s->profile > 0 ? s->profile : 1);
+    for (int i = 0; i < count; i++) {
+        char *u = json_escape(addons[i].url), *n = json_escape(addons[i].name ? addons[i].name : "");
+        sb_printf(&b, "%s{\"url\":%s,\"name\":%s,\"enabled\":%s,\"sort_order\":%d}", i ? "," : "", u, n,
+                  addons[i].enabled ? "true" : "false", i);
+        free(u);
+        free(n);
+    }
+    sb_append(&b, "]}");
+    int r = b.s ? rpc_void(s, "sync_push_addons", b.s) : -1;
+    sb_free(&b);
+    return r;
+}
+
+void api_addons_free(ApiAddon *a, int n) {
+    if (!a) return;
+    for (int i = 0; i < n; i++) { free(a[i].url); free(a[i].name); }
+    free(a);
+}
+
+int api_pull_progress(Session *s, ApiProgress **out, int *count) {
+    *out = NULL;
+    *count = 0;
+    char *body = str_printf("{\"p_profile_id\":%d,\"p_limit\":200}", s->profile > 0 ? s->profile : 1);
+    JNode *r = rpc_json(s, "sync_pull_watch_progress", body, NULL);
+    free(body);
+    if (!r || r->type != J_ARR) { json_free(r); return -1; }
+    if (r->len > 0) *out = calloc((size_t)r->len, sizeof(ApiProgress));
+    for (JNode *e = r->child; e && *out; e = e->next) {
+        const char *cid = json_str(e, "content_id"), *vid = json_str(e, "video_id");
+        if (!cid) continue;
+        ApiProgress *p = &(*out)[(*count)++];
+        p->content_id = xstrdup(cid);
+        p->content_type = xstrdup(json_str(e, "content_type") ? json_str(e, "content_type") : "movie");
+        p->video_id = xstrdup(vid ? vid : cid);
+        p->season = opt_int(e, "season");
+        p->episode = opt_int(e, "episode");
+        p->position = (uint64_t)json_num(e, "position", 0);
+        p->duration = (uint64_t)json_num(e, "duration", 0);
+        p->last_watched = (uint64_t)json_num(e, "last_watched", 0);
+    }
+    json_free(r);
+    return 0;
+}
+
+int api_push_progress(Session *s, const ApiProgress *e, int count) {
+    if (count <= 0) return 0;
+    StrBuf b = { 0 };
+    sb_printf(&b, "{\"p_profile_id\":%d,\"p_entries\":[", s->profile > 0 ? s->profile : 1);
+    for (int i = 0; i < count; i++) {
+        char *c = json_escape(e[i].content_id), *t = json_escape(e[i].content_type), *v = json_escape(e[i].video_id);
+        sb_printf(&b, "%s{\"content_id\":%s,\"content_type\":%s,\"video_id\":%s", i ? "," : "", c, t, v);
+        if (e[i].season >= 0 && e[i].episode >= 0)
+            sb_printf(&b, ",\"season\":%d,\"episode\":%d", e[i].season, e[i].episode);
+        sb_printf(&b, ",\"position\":%" PRIu64 ",\"duration\":%" PRIu64 ",\"last_watched\":%" PRIu64 "}",
+                  e[i].position, e[i].duration, e[i].last_watched);
+        free(c); free(t); free(v);
+    }
+    sb_append(&b, "]}");
+    int r = b.s ? rpc_void(s, "sync_push_watch_progress", b.s) : -1;
+    sb_free(&b);
+    return r;
+}
+
+void api_progress_free(ApiProgress *p, int n) {
+    if (!p) return;
+    for (int i = 0; i < n; i++) { free(p[i].content_id); free(p[i].content_type); free(p[i].video_id); }
+    free(p);
+}
+
+int api_pull_library(Session *s, ApiLibraryItem **out, int *count) {
+    *out = NULL;
+    *count = 0;
+    int cap = 0;
+    for (int offset = 0; offset < 5000; offset += 500) {
+        char *body = str_printf("{\"p_profile_id\":%d,\"p_limit\":500,\"p_offset\":%d}",
+                                s->profile > 0 ? s->profile : 1, offset);
+        JNode *r = rpc_json(s, "sync_pull_library", body, NULL);
+        free(body);
+        if (!r || r->type != J_ARR) { json_free(r); return offset == 0 ? -1 : 0; }
+        int page = r->len;
+        if (*count + page > cap) {
+            int nc = *count + page;
+            ApiLibraryItem *n = realloc(*out, sizeof(ApiLibraryItem) * (size_t)(nc > 0 ? nc : 1));
+            if (!n) { json_free(r); return -1; }
+            *out = n;
+            cap = nc;
+        }
+        for (JNode *e = r->child; e; e = e->next) {
+            const char *cid = json_str(e, "content_id");
+            if (!cid) continue;
+            ApiLibraryItem *it = &(*out)[(*count)++];
+            memset(it, 0, sizeof(*it));
+            it->content_id = xstrdup(cid);
+            it->content_type = xstrdup(json_str(e, "content_type") ? json_str(e, "content_type") : "movie");
+            it->name = xstrdup(json_str(e, "name"));
+            it->poster = xstrdup(json_str(e, "poster"));
+            it->added_at = (uint64_t)json_num(e, "added_at", 0);
+        }
+        json_free(r);
+        if (page < 500) break;
+    }
+    return 0;
+}
+
+static int push_library(Session *s, const char *fn, const char *field, const ApiLibraryItem *items,
+                        int count, int full) {
+    if (count <= 0) return 0;
+    StrBuf b = { 0 };
+    sb_printf(&b, "{\"p_profile_id\":%d,\"p_origin_client_id\":\"%s\",\"%s\":[", s->profile > 0 ? s->profile : 1,
+              CLIENT_ID, field);
+    for (int i = 0; i < count; i++) {
+        char *c = json_escape(items[i].content_id), *t = json_escape(items[i].content_type);
+        sb_printf(&b, "%s{\"content_id\":%s,\"content_type\":%s", i ? "," : "", c, t);
+        if (full) {
+            char *n = json_escape(items[i].name ? items[i].name : "");
+            sb_printf(&b, ",\"name\":%s", n);
+            free(n);
+            if (items[i].poster) {
+                char *p = json_escape(items[i].poster);
+                sb_printf(&b, ",\"poster\":%s", p);
+                free(p);
+            }
+            sb_printf(&b, ",\"poster_shape\":\"POSTER\",\"added_at\":%" PRIu64, items[i].added_at);
+        }
+        sb_append(&b, "}");
+        free(c); free(t);
+    }
+    sb_append(&b, "]}");
+    int r = b.s ? rpc_void(s, fn, b.s) : -1;
+    sb_free(&b);
+    return r;
+}
+
+int api_upsert_library(Session *s, const ApiLibraryItem *items, int count) {
+    return push_library(s, "sync_push_library_items", "p_items", items, count, 1);
+}
+
+int api_delete_library(Session *s, const ApiLibraryItem *keys, int count) {
+    return push_library(s, "sync_delete_library_items", "p_keys", keys, count, 0);
+}
+
+void api_library_free(ApiLibraryItem *l, int n) {
+    if (!l) return;
+    for (int i = 0; i < n; i++) {
+        free(l[i].content_id); free(l[i].content_type); free(l[i].name); free(l[i].poster);
+    }
+    free(l);
+}
+
+int api_pull_watched(Session *s, ApiWatched **out, int *count) {
+    *out = NULL;
+    *count = 0;
+    char *body = str_printf("{\"p_profile_id\":%d,\"p_page\":1,\"p_page_size\":2000}", s->profile > 0 ? s->profile : 1);
+    JNode *r = rpc_json(s, "sync_pull_watched_items", body, NULL);
+    free(body);
+    if (!r || r->type != J_ARR) { json_free(r); return -1; }
+    if (r->len > 0) *out = calloc((size_t)r->len, sizeof(ApiWatched));
+    for (JNode *e = r->child; e && *out; e = e->next) {
+        const char *cid = json_str(e, "content_id");
+        if (!cid) continue;
+        ApiWatched *w = &(*out)[(*count)++];
+        w->content_id = xstrdup(cid);
+        w->content_type = xstrdup(json_str(e, "content_type") ? json_str(e, "content_type") : "movie");
+        w->season = opt_int(e, "season");
+        w->episode = opt_int(e, "episode");
+    }
+    json_free(r);
+    return 0;
+}
+
+void api_watched_free(ApiWatched *w, int n) {
+    if (!w) return;
+    for (int i = 0; i < n; i++) { free(w[i].content_id); free(w[i].content_type); }
+    free(w);
+}

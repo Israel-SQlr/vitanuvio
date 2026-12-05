@@ -1,0 +1,14 @@
+# build output (VPKs are attached to GitHub releases, not committed)
+build/
+dist/
+*.vpk
+*.self
+*.velf
+
+# OS / tooling
+.DS_Store
+__pycache__/
+*.pyc
+build-*/
+out/
+vn-data/

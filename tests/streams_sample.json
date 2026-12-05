@@ -1,0 +1,9 @@
+{"streams":[
+ {"name":"DirectAddon\n1080p","title":"Movie.2020.1080p.WEB.x265.10bit.mkv\n💾 2.1 GB","url":"https://cdn.example.com/a.mkv","behaviorHints":{"notWebReady":true}},
+ {"name":"DirectAddon\n720p","title":"Movie.2020.720p.WEB.x264.mp4","url":"https://cdn.example.com/b.mp4","behaviorHints":{"proxyHeaders":{"request":{"Referer":"https://ex.com/","User-Agent":"X"}}}},
+ {"name":"Torrent","title":"Movie 2160p","infoHash":"abcdef0123456789abcdef0123456789abcdef01","fileIdx":0},
+ {"name":"YT","ytId":"dQw4w9WgXcQ"},
+ {"name":"Unknown","description":"Some stream","url":"http://example.org/stream"},
+ {"name":"Mag","url":"magnet:?xt=urn:btih:abc"},
+ {"name":"DirectAddon\n480p","title":"Movie 480p mp4 é😀","url":"https://cdn.example.com/c.mp4"}
+]}

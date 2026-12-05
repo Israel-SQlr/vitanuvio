@@ -1,0 +1,79 @@
+#ifndef NUVIO_SYNC_H
+#define NUVIO_SYNC_H
+
+/* Nuvio account API client (https://nuvio.tv/docs/server-api).
+ * All functions are blocking: call them from worker threads only. */
+
+#include <stdint.h>
+
+#define NUVIO_API_BASE "https://api.nuvio.tv"
+/* Public publishable key, as published in the Nuvio server API docs. */
+#define NUVIO_API_KEY  "sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"
+
+typedef struct {
+    char *access_token;
+    char *refresh_token;
+    char *email;
+    char *user_id;
+    uint64_t expires_at;   /* epoch seconds; 0 = unknown */
+    int profile;           /* profile index 1..6 */
+    int refreshed;         /* set by API calls when tokens changed */
+} Session;
+
+void session_copy(Session *dst, const Session *src);
+void session_clear(Session *s);
+int session_valid(const Session *s);
+
+/* Error text for the UI is written to err. Return 0 on success. */
+int api_sign_in(const char *email, const char *password, int create_account, Session *out,
+                char *err, int errlen);
+int api_refresh(Session *s, char *err, int errlen);
+void api_sign_out(Session *s);
+
+typedef struct {
+    int index;
+    char *name;
+    char *color;
+} ApiProfile;
+int api_pull_profiles(Session *s, ApiProfile **out, int *count);
+void api_profiles_free(ApiProfile *p, int n);
+
+typedef struct {
+    char *url;
+    char *name;
+    int enabled;
+    int sort_order;
+} ApiAddon;
+int api_pull_addons(Session *s, ApiAddon **out, int *count);      /* ordered by sort_order */
+int api_push_addons(Session *s, const ApiAddon *addons, int count); /* full replace */
+void api_addons_free(ApiAddon *a, int n);
+
+typedef struct {
+    char *content_id, *content_type, *video_id;
+    int season, episode;   /* -1 when absent */
+    uint64_t position, duration, last_watched;
+} ApiProgress;
+int api_pull_progress(Session *s, ApiProgress **out, int *count);
+int api_push_progress(Session *s, const ApiProgress *entries, int count);
+void api_progress_free(ApiProgress *p, int n);
+
+typedef struct {
+    char *content_id, *content_type, *name, *poster;
+    uint64_t added_at;
+} ApiLibraryItem;
+int api_pull_library(Session *s, ApiLibraryItem **out, int *count);   /* newest first */
+int api_upsert_library(Session *s, const ApiLibraryItem *items, int count);
+int api_delete_library(Session *s, const ApiLibraryItem *keys, int count);
+void api_library_free(ApiLibraryItem *l, int n);
+
+typedef struct {
+    char *content_id, *content_type;
+    int season, episode;   /* -1 when absent */
+} ApiWatched;
+int api_pull_watched(Session *s, ApiWatched **out, int *count);
+void api_watched_free(ApiWatched *w, int n);
+
+/* Exposed for tests */
+char *api_error_message(const char *body, int status);
+
+#endif

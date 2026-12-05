@@ -1,0 +1,209 @@
+<p align="center">
+  <img src="assets/logo/vitanuvio-icon-1024.png" width="128" alt="VitaNuvio logo">
+</p>
+
+<h1 align="center">VitaNuvio</h1>
+
+<p align="center">
+  A native streaming app for the PlayStation Vita, built around Stremio-compatible add-ons,<br>
+  with Nuvio account sync and a modern, touch-friendly interface.
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><b>Download the latest VPK</b></a> ·
+  <a href="#install">Install</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#building">Build</a> ·
+  <a href="#support-the-project">Support</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/01_home.png" width="720" alt="VitaNuvio home screen">
+</p>
+
+> **Unofficial project.** VitaNuvio is a fan-made homebrew app. It is not affiliated with or
+> endorsed by Nuvio, Stremio or Sony. It does not host, provide or link to any content: everything
+> you watch comes from the add-ons you choose to install.
+
+## Features
+
+- **Runs natively on the Vita:** written in C, with hardware video decoding (SceAvPlayer)
+  and no web views.
+- **Stremio add-ons:** install any add-on by its `manifest.json` or `stremio://` link. Catalogs,
+  details, streams and subtitles all come from your add-ons. Cinemeta is installed by default.
+- **Nuvio account sync:** sign in with your Nuvio account to sync watch progress, My List,
+  watched history and add-ons with Nuvio on your other devices. Profiles are supported.
+- **Home:** the focused title's artwork fills the screen behind its synopsis, with rows for
+  Continue Watching, My List and every catalog.
+- **Details:** synopsis, facts and cast, Play or Resume, a season picker and an episode shelf with
+  progress and watched marks.
+- **Smart stream picker:** streams are grouped by add-on, and every stream gets a badge:
+  <img src="https://img.shields.io/badge/-Plays-2ea043?style=flat-square" alt="Plays">
+  <img src="https://img.shields.io/badge/-May%20not%20play-d29922?style=flat-square" alt="May not play">
+  <img src="https://img.shields.io/badge/-Won't%20play-cf222e?style=flat-square" alt="Won't play">.
+  The ones most likely to play on the Vita are listed first.
+- **Player:**
+  - Seek bar and quick ±10 s / +30 s jumps, plus double-tap seeking on the touch screen.
+  - Audio boost up to 300% for the Vita's small speakers.
+  - Subtitles from subtitle add-ons, with your language remembered.
+  - Audio track selection for videos with more than one audio track.
+  - Source switching that keeps your place, and an episode picker.
+  - Picture size: Fit, Fill, Stretch, 16:9 or 4:3.
+- **Next episode:** an "Up next" card near the end, then auto-play of the next episode from the
+  same add-on.
+- **Search, My List, Add-ons and Account** tabs, with the system keyboard for typing.
+- **Full touch and button support:** every action works with either, and tapping a button hint
+  presses that button.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Details](docs/screenshots/02_details_movie.png) | ![Series](docs/screenshots/04_details_series.png) |
+| ![Episodes](docs/screenshots/05_details_episodes.png) | ![Streams grouped by add-on](docs/screenshots/06_streams.png) |
+| ![Player](docs/screenshots/13_player.png) | ![Subtitles](docs/screenshots/16_player_with_subs.png) |
+| ![Subtitle picker](docs/screenshots/15_player_subtitles.png) | ![Episode picker](docs/screenshots/17_player_episodes.png) |
+| ![Source picker](docs/screenshots/19_player_source.png) | ![Audio boost](docs/screenshots/14_player_boost.png) |
+| ![Search](docs/screenshots/08_search_results.png) | ![My List](docs/screenshots/09_my_list.png) |
+| ![Add-ons](docs/screenshots/10_addons.png) | ![Account](docs/screenshots/12_account.png) |
+
+<sub>Screenshots are rendered by the app itself at the Vita's 960 × 544 resolution. The stream
+add-ons shown are local test fixtures.</sub>
+
+## Install
+
+You need a PS Vita or PS TV running homebrew-enabled firmware (HENkaku / Ensō) with
+[VitaShell](https://github.com/TheOfficialFloW/VitaShell).
+
+1. Download `VitaNuvio.vpk` from [Releases](../../releases/latest).
+2. Copy it to your memory card (for example over USB or FTP in VitaShell).
+3. In VitaShell, select the VPK and press ✕ to install. If asked, allow unsafe homebrew in
+   HENkaku settings.
+4. Launch **VitaNuvio** from the LiveArea.
+
+**Updating:** install the new VPK over the old one. Your add-ons, sign-in, My List and history are
+kept in `ux0:data/NuvioVita`.
+
+### What plays on a Vita
+
+The Vita's hardware decoder handles **H.264 video with AAC audio in MP4**, comfortably up to 720p.
+Streams in MKV, HEVC / x265, 4K or HDR usually won't play, which is what the badges tell you.
+Torrent and external-link streams are hidden because the Vita can't play them.
+
+### Subtitles
+
+Install a subtitles add-on, such as OpenSubtitles v3:
+
+```
+https://opensubtitles-v3.strem.io/manifest.json
+```
+
+Then choose **Subtitles** in the player's options row. SRT and WebVTT are supported, including
+files that aren't UTF-8.
+
+## Controls
+
+| | Browsing | Player |
+|---|---|---|
+| ✕ | Open / select | Show controls, press the focused control |
+| ○ | Back | Hide controls, then exit |
+| □ | Add to / remove from My List | Play / pause |
+| △ | Options | Audio boost (or play the next episode near the end) |
+| L / R | Switch tabs, add-ons or seasons | Back 10 s / forward 30 s |
+| D-pad / stick | Move | Move between seek bar, controls and options |
+| Touch | Tap, swipe, drag to scroll | Tap to show or hide, double-tap a side to seek |
+
+## Building
+
+You need [VitaSDK](https://vitasdk.org) (with its default packages: SDL2, SDL2_ttf, FreeType,
+HarfBuzz, libpng, libjpeg-turbo).
+
+```sh
+git clone --recursive https://github.com/Israel-SQlr/vitanuvio.git
+cd vitanuvio
+./build.sh            # writes dist/VitaNuvio.vpk
+```
+
+If you cloned without `--recursive`, run `git submodule update --init` first.
+
+### Desktop preview
+
+The same interface code builds on macOS and Linux with SDL2, SDL2_ttf and libcurl. It's used for
+development and the screenshots above (video playback is a stand-in on desktop).
+
+```sh
+cmake -S . -B build-desktop -DASTRO_DESKTOP=ON
+cmake --build build-desktop
+ASTRO_ASSETS=deps/astro ./build-desktop/vitanuvio
+tools/shoot.sh build-desktop out/   # regenerate the screenshots
+```
+
+### Tests
+
+The engine (JSON, add-on protocol, storage, sync, stream reader, subtitles) has host-side tests
+that run with AddressSanitizer and UBSan:
+
+```sh
+sh tests/run_tests.sh
+```
+
+## Project layout
+
+```
+src/            app shell, screens (scr_*.c), image cache, video player
+src/core/       platform-independent engine: add-ons, sync, storage, reader, subtitles
+src/platform/   networking for the Vita (SceHttp) and desktop (libcurl)
+deps/           Astro UI kit and libwebp (git submodules)
+sce_sys/        LiveArea assets
+tests/          host-side engine tests and fixtures
+tools/          screenshot script, test add-on server, logo generator
+```
+
+## Support the project
+
+VitaNuvio is free and always will be. If it brings your Vita back to life and you'd like to help,
+you can donate through PayPal:
+
+<p align="center">
+  <a href="https://paypal.me/IsraelSQlr"><img src="https://img.shields.io/badge/Donate-PayPal-0070ba?style=for-the-badge&logo=paypal&logoColor=white" alt="Donate with PayPal"></a>
+</p>
+
+Donations help support my family and fund new features, bug fixes and testing on real hardware.
+Thank you, every contribution genuinely makes a difference.
+
+Bug reports and ideas are welcome in [Issues](../../issues). Starring the repository helps others
+find it too.
+
+## Credits
+
+VitaNuvio stands on the work of many people:
+
+- **[dadcapgamer](https://github.com/dadcapgamer)**: the [Astro](https://github.com/dadcapgamer/astro)
+  UI kit that VitaNuvio's interface is built on. Their video player
+  [Cutscene](https://github.com/dadcapgamer/Cutscene) supplied key SceAvPlayer findings:
+  physically contiguous frame buffers, the NV12 frame layout and the `sceLibcHeapSize` requirement.
+  Their apps Mixtape and EmuStation inspired the design.
+- **[Nuvio](https://nuvio.tv)**: the app that inspired VitaNuvio. Account sync uses Nuvio's public
+  [server API](https://nuvio.tv/docs/server-api).
+- **[Stremio](https://www.stremio.com)**: the add-on protocol, and the Cinemeta add-on used for
+  catalogs and metadata.
+- **[OpenSubtitles](https://www.opensubtitles.org)**: subtitles through the OpenSubtitles v3 add-on.
+- **[VitaSDK](https://vitasdk.org)** and its contributors: the toolchain and libraries that make
+  Vita homebrew possible.
+- **[TheFloW](https://github.com/TheOfficialFloW)**: VitaShell, HENkaku and the Vita homebrew
+  scene's foundations.
+- **[SDL2](https://www.libsdl.org)** (with the Vita port by its contributors), **SDL2_ttf**,
+  **FreeType**, **HarfBuzz**, **libpng**, **libjpeg-turbo** and **zlib**.
+- **[libwebp](https://chromium.googlesource.com/webm/libwebp)** by Google: WebP artwork decoding.
+- **[stb_image](https://github.com/nothings/stb)** by Sean Barrett, and
+  **[NanoSVG](https://github.com/memononen/nanosvg)** by Mikko Mononen.
+- **[Figtree](https://github.com/erikdkennedy/figtree)** typeface by Erik Kennedy, and
+  **[Mage Icons](https://mageicons.com)**.
+
+Licences for everything above are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and
+[deps/astro/THIRD_PARTY_NOTICES.md](https://github.com/dadcapgamer/astro/blob/main/THIRD_PARTY_NOTICES.md),
+and they ship inside the VPK.
+
+## Licence
+
+VitaNuvio is released under the [MIT Licence](LICENSE).

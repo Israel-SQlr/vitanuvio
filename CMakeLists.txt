@@ -1,0 +1,72 @@
+# VitaNuvio - Stremio-compatible streaming client for the PS Vita, on the Astro UI kit.
+#
+#   First:    git submodule update --init
+#   Vita:     ./build.sh                       (needs VITASDK; output dist/VitaNuvio.vpk)
+#   Desktop:  cmake -S . -B build-desktop -DASTRO_DESKTOP=ON && cmake --build build-desktop
+#             (preview + screenshots; needs SDL2, SDL2_ttf and libcurl)
+cmake_minimum_required(VERSION 3.16)
+
+option(ASTRO_DESKTOP "Desktop preview build" OFF)
+set(ASTRO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps/astro" CACHE PATH "Astro UI kit (git submodule)")
+
+if(NOT ASTRO_DESKTOP AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+  if(DEFINED ENV{VITASDK})
+    set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain file")
+  else()
+    message(FATAL_ERROR "Set VITASDK, or configure with -DASTRO_DESKTOP=ON.")
+  endif()
+endif()
+
+project(VitaNuvio C ASM)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_EXTENSIONS ON)
+set(ASTRO_GALLERY OFF CACHE BOOL "" FORCE)
+add_subdirectory(${ASTRO_DIR} astro)
+
+# WebP decoder (libwebp, BSD): poster services often only have WebP art
+set(WEBP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps/libwebp" CACHE PATH "libwebp source (git submodule)")
+file(GLOB WEBP_SRC ${WEBP_DIR}/src/dec/*.c ${WEBP_DIR}/src/dsp/*.c ${WEBP_DIR}/src/utils/*.c)
+add_library(webpdec STATIC ${WEBP_SRC})
+target_include_directories(webpdec PUBLIC ${WEBP_DIR} ${WEBP_DIR}/src)
+target_compile_options(webpdec PRIVATE -O2 -w)
+
+set(VN_SRC
+  src/main.c src/shell.c src/registry.c src/images.c src/player.c src/account.c
+  src/scr_main.c src/scr_details.c src/scr_streams.c src/scr_player.c
+  src/core/common.c src/core/json.c src/core/addon.c src/core/store.c src/core/jobs.c
+  src/core/sync.c src/core/reader.c src/core/audio_boost.c src/core/subs.c)
+
+if(ASTRO_DESKTOP)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
+  add_executable(vitanuvio ${VN_SRC} src/platform/net_desktop.c)
+  target_include_directories(vitanuvio PRIVATE src src/core)
+  target_compile_definitions(vitanuvio PRIVATE DATA_DIR="./vn-data")
+  target_compile_options(vitanuvio PRIVATE -O1 -g -Wall -Wno-unused-parameter -Wno-missing-field-initializers)
+  target_link_libraries(vitanuvio astro webpdec PkgConfig::CURL pthread)
+  return()
+endif()
+
+include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")   # extended memory mode
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--defsym,__sce_headroom=0x2000")
+
+add_executable(vitanuvio ${VN_SRC} src/platform/net_vita.c src/core/setjmp_compat.S)
+target_include_directories(vitanuvio PRIVATE src src/core)
+target_compile_options(vitanuvio PRIVATE -O2 -Wall -Wno-unused-parameter -Wno-missing-field-initializers -Wno-format-truncation -fsigned-char)
+# setjmp_compat.S must win over newlib's setjmp (old prebuilt libs use a 92-byte jmp_buf)
+target_link_libraries(vitanuvio astro webpdec
+  SceAvPlayer_stub SceHttp_stub SceSsl_stub SceNet_stub SceNetCtl_stub SceLibKernel_stub)   # pthread comes with astro (-pthread)
+vita_create_self(eboot.bin vitanuvio)
+
+set(VPK_FILES
+  ${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/icon0.png sce_sys/icon0.png
+  ${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
+  ${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
+  ${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml)
+astro_add_assets(VPK_FILES)
+list(APPEND VPK_FILES
+  ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE assets/LICENSE-VitaNuvio.txt
+  ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md assets/THIRD_PARTY_NOTICES-VitaNuvio.md
+  ${WEBP_DIR}/COPYING assets/LICENSE-libwebp.txt)
+astro_create_vpk(VitaNuvio.vpk VNUV00001 VitaNuvio 01.00 eboot.bin ${VPK_FILES})
