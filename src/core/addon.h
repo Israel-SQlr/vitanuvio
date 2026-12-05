@@ -19,6 +19,11 @@ typedef struct {
     int supports_search;
     int search_required;
     int requires_other_extra; /* some required extra other than search */
+    char **genres;            /* "genre" extra options (Discover filter) */
+    int ngenres;
+    int supports_genre, genre_required;
+    int supports_skip;        /* paging with skip=N */
+    int other_required;       /* a required extra other than search / genre (not browsable) */
 } AddonCatalog;
 
 typedef struct {

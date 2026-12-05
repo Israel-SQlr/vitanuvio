@@ -229,6 +229,9 @@ static void test_manifest_catalog_meta(void) {
         if (!c->requires_other_extra && !c->search_required) home++;
         if (c->supports_search && !c->requires_other_extra) search++;
         if (!strcmp(c->id, "year")) CHECK(c->requires_other_extra);
+        if (!strcmp(c->id, "year")) CHECK(c->genre_required && c->ngenres == (strcmp(c->type, "movie") ? 67 : 107) && !c->other_required);
+        if (!strcmp(c->id, "top")) CHECK(c->supports_genre && !c->genre_required && c->supports_skip && c->ngenres > 10);
+        if (!strcmp(c->id, "last-videos")) CHECK(c->other_required && !c->supports_genre);
         if (!strcmp(c->id, "top")) CHECK(c->supports_search && !c->search_required);
     }
     printf("  cinemeta: %d catalogs, %d on home, %d searchable\n", a->ncats, home, search);

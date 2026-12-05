@@ -4,6 +4,7 @@
 #include "jobs.h"
 #include "net.h"
 #include "player.h"
+#include "collections.h"
 
 #include <SDL.h>
 #include <stdio.h>
@@ -29,6 +30,8 @@ static void startup(void) {
     jobs_init(4);
     img_init();
     settings_load();
+    vn_apply_appearance();
+    coll_load();
     progress_load();
     library_load();
     watched_load();
@@ -87,6 +90,11 @@ static void run_script(void) {
                 if (n >= sizeof(k)) n = sizeof(k) - 1;
                 memcpy(k, c + 1, n);
                 k[n] = 0;
+                AsInput *ri = as_in_mut();   /* right stick: rup rdown rleft rright */
+                if (!strcmp(k, "rup")) ri->ry = -1.f;
+                else if (!strcmp(k, "rdown")) ri->ry = 1.f;
+                else if (!strcmp(k, "rleft")) ri->rx = -1.f;
+                else if (!strcmp(k, "rright")) ri->rx = 1.f;
                 AsButton b = key_button(k);
                 if (b != AS_NO_BTN) {
                     AsInput *in = as_in_mut();

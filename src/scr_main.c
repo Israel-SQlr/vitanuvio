@@ -7,6 +7,7 @@
 #include "vn.h"
 #include "account.h"
 #include "jobs.h"
+#include "collections.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -21,11 +22,11 @@
 #define ROW_H      (AS_U(4) + AS_U(1) + COVER_H + AS_U(3))
 #define SHELF_VIS  (896.0f / (POSTER_W + POSTER_GAP))
 
-enum { T_HOME, T_SEARCH, T_LIST, T_ADDONS, T_ACCOUNT, T_COUNT };
-static const char *const TABS[T_COUNT] = { "Home", "Search", "My List", "Add-ons", "Account" };
+enum { T_HOME = TAB_HOME, T_SEARCH = TAB_SEARCH, T_LIST = TAB_LIST, T_SETTINGS = TAB_SETTINGS, T_COUNT = TAB_COUNT };
+static const char *const TABS[T_COUNT] = { "Home", "Search", "My List", "Settings" };
 
 typedef enum { ROW_LOADING, ROW_READY, ROW_FAILED } RowState;
-typedef enum { ROWK_CATALOG, ROWK_CONTINUE, ROWK_LIBRARY } RowKind;
+typedef enum { ROWK_CATALOG, ROWK_CONTINUE, ROWK_LIBRARY, ROWK_COLLECTION } RowKind;
 
 typedef struct {
     char *title;
@@ -36,6 +37,8 @@ typedef struct {
     char **years;           /* per item caption: release year */
     RowState state;
     AsList shelf;
+    char coll_id[128];      /* ROWK_COLLECTION: items are its folders (MetaPreview.id = folder id) */
+    int shape;              /* 0 poster, 1 landscape, 2 square */
 } Row;
 
 typedef struct {
@@ -48,7 +51,27 @@ typedef struct {
     AsId id;
 } Feed;
 
-enum { DLG_NONE, DLG_QUIT, DLG_REMOVE, DLG_SIGNOUT };
+enum { DLG_NONE, DLG_QUIT };
+
+/* Discover: browse one catalog by type and genre, as in Nuvio's Search tab */
+typedef struct { AddonRef ref; Addon *a; AddonCatalog *c; } DCat;
+#define MAX_DTYPES 12
+#define MAX_DCATS 64
+typedef struct {
+    int built_version;
+    char *types[MAX_DTYPES];
+    int ntypes, type;
+    DCat cats[MAX_DCATS];
+    int ncats, cat;
+    int genre;              /* -1 all */
+    MetaPreview *items;
+    int n, cap;
+    int loading, exhausted, failed, gen;
+    AsGrid grid;
+    float scroll_target;
+    int zone;               /* 0 search field, 1 filter chips, 2 grid */
+    int chip;               /* 0 type, 1 catalog, 2 genre */
+} Discover;
 
 typedef struct {
     VnScreen base;
@@ -60,14 +83,9 @@ typedef struct {
     char hero_key[256];
     /* My List */
     AsGrid grid;
-    /* Add-ons */
-    AsList addons;
-    int sheet;              /* options sheet open */
-    int sheet_focus;
-    /* Account */
-    int acc_focus;
-    char email[256], pass[256];
-    int busy;
+    int coll_version;
+    Discover disc;
+    VnChoice choice;
     /* dialogs */
     int dlg, dlg_focus;
 } Main;
@@ -195,18 +213,68 @@ static void feed_clear(Feed *f) {
     f->vtarget = 0;
 }
 
+/* a collection becomes a row of its folders */
+static void build_collection_row(Row *r, JNode *c) {
+    memset(r, 0, sizeof(*r));
+    r->title = xstrdup(coll_title(c));
+    r->kind = ROWK_COLLECTION;
+    r->state = ROW_READY;
+    snprintf(r->coll_id, sizeof r->coll_id, "%s", json_str(c, "id") ? json_str(c, "id") : "");
+    int n = coll_folder_count(c);
+    if (n == 0) return;
+    r->list.items = calloc((size_t)n, sizeof(MetaPreview));
+    r->labels = calloc((size_t)n, sizeof(char *));
+    if (!r->list.items || !r->labels) return;
+    for (int i = 0; i < n; i++) {
+        JNode *f = coll_folder(c, i);
+        MetaPreview *p = &r->list.items[i];
+        p->id = xstrdup(json_str(f, "id"));
+        p->type = xstrdup("folder");
+        p->name = xstrdup(json_str(f, "title") ? json_str(f, "title") : "Folder");
+        p->poster = xstrdup(json_str(f, "coverImageUrl"));
+        int ns = folder_source_count(f);
+        r->labels[i] = json_bool(f, "hideTitle", 0) ? NULL : str_printf("%d catalog%s", ns, ns == 1 ? "" : "s");
+        if (i == 0) {
+            const char *sh = json_str(f, "tileShape");
+            r->shape = sh && !strcmp(sh, "LANDSCAPE") ? 1 : sh && !strcmp(sh, "SQUARE") ? 2 : 0;
+        }
+        r->list.count++;
+    }
+    as_list_set(&r->shelf, r->list.count, 0);
+}
+
+static void add_collections(Feed *f, int pinned) {
+    if (!vn_setting_on("home.collections", 1)) return;
+    for (int i = 0; i < coll_count() && f->nrows < MAX_ROWS; i++)
+        if (coll_pinned(coll_at(i)) == pinned) build_collection_row(&f->rows[f->nrows++], coll_at(i));
+}
+
 static void feed_build(Main *m, Feed *f) {
     feed_clear(f);
     if (!f->query) {
-        build_continue_row(&f->rows[f->nrows++]);
-        build_library_row(&f->rows[f->nrows++]);
+        add_collections(f, 1);
+        if (vn_setting_on("home.cw", 1)) build_continue_row(&f->rows[f->nrows++]);
+        if (vn_setting_on("home.mylist", 1)) build_library_row(&f->rows[f->nrows++]);
+        add_collections(f, 0);
     }
     char *equery = f->query ? url_encode_component(f->query, 0) : NULL;
-    for (int a = 0; a < g_naddons && f->nrows < MAX_ROWS; a++) {
-        Addon *ad = g_addons[a];
-        if (!ad->loaded) continue;
-        for (int c = 0; c < ad->ncats && f->nrows < MAX_ROWS; c++) {
-            AddonCatalog *cat = &ad->cats[c];
+    /* Home: the catalogs in the user's order, hidden ones left out. Search: every searchable catalog. */
+    HomeCat hc[MAX_HOME_CATS];
+    int nh = 0;
+    if (!f->query) nh = vn_home_catalogs(hc, MAX_HOME_CATS);
+    else
+        for (int a = 0; a < g_naddons && nh < MAX_HOME_CATS; a++)
+            for (int c = 0; g_addons[a]->loaded && c < g_addons[a]->ncats && nh < MAX_HOME_CATS; c++) {
+                hc[nh].a = g_addons[a];
+                hc[nh].c = &g_addons[a]->cats[c];
+                hc[nh].visible = 1;
+                nh++;
+            }
+    {
+        for (int h = 0; h < nh && f->nrows < MAX_ROWS; h++) {
+            if (!hc[h].visible) continue;
+            Addon *ad = hc[h].a;
+            AddonCatalog *cat = hc[h].c;
             if (cat->requires_other_extra) continue;
             if (f->query ? !cat->supports_search : cat->search_required) continue;
             Row *r = &f->rows[f->nrows];
@@ -240,7 +308,7 @@ static void refresh_local_rows(Main *m) {
     /* keep the cursor on the same row when My List / Continue Watching appear or vanish */
     int vis[MAX_ROWS], nvis = feed_visible(f, vis);
     int cur_row = nvis ? vis[AS_CLAMP(f->cur, 0, nvis - 1)] : -1;
-    for (int i = 0; i < f->nrows && i < 2; i++) {
+    for (int i = 0; i < f->nrows; i++) {
         Row *r = &f->rows[i];
         if (r->kind != ROWK_CONTINUE && r->kind != ROWK_LIBRARY) continue;
         int sel = r->shelf.index;
@@ -283,12 +351,16 @@ static MetaPreview *feed_focused(Feed *f) {
     return &r->list.items[AS_CLAMP(r->shelf.index, 0, r->list.count - 1)];
 }
 
+static const char *g_open_coll;   /* collection of the folder being opened from a row */
+
 static void open_preview(const MetaPreview *p) {
-    if (p && p->id) vn_push(scr_details_create(p->type, p->id, p->name, p->poster));
+    if (!p || !p->id) return;
+    if (p->type && !strcmp(p->type, "folder")) { vn_push(scr_folder_create(g_open_coll, p->id)); return; }
+    vn_push(scr_details_create(p->type, p->id, p->name, p->poster));
 }
 
 static void toggle_list(const MetaPreview *p) {
-    if (!p || !p->id) return;
+    if (!p || !p->id || (p->type && !strcmp(p->type, "folder"))) return;
     int on = library_toggle(p->id, p->type, p->name, p->poster);
     account_changed();
     g_local_version++;
@@ -306,10 +378,15 @@ static AsGesture poster_item(int i, AsRect r, bool focused, void *user) {
     ShelfCtx *c = user;
     Row *row = c->row;
     MetaPreview *p = &row->list.items[i];
-    const char *meta = row->labels && row->labels[i] ? row->labels[i] : row->years && row->years[i] ? row->years[i] : vn_type_label(p->type);
-    AsArt a = vn_cover_art(p->poster, POSTER_W, POSTER_H, p->name, meta);
+    const char *meta = row->labels && row->labels[i] ? row->labels[i] : row->years && row->years[i] ? row->years[i] :
+                       row->kind == ROWK_COLLECTION ? NULL : vn_type_label(p->type);
+    int w = POSTER_W, h = POSTER_H;
+    if (row->kind == ROWK_COLLECTION && row->shape == 1) { w = 192; h = 108; }
+    else if (row->kind == ROWK_COLLECTION && row->shape == 2) { w = 144; h = 144; }
+    AsArt a = vn_cover_art(p->poster, w, h, p->name, meta);
+    if (row->kind == ROWK_COLLECTION) a.mark = as_icon_folder;
     if (row->fracs && row->fracs[i] > 0.01f) a.progress = row->fracs[i];
-    return as_cover(as_idx(c->id, i), r, (float)POSTER_W / POSTER_H, &a, focused);
+    return as_cover(as_idx(c->id, i), r, (float)w / h, &a, focused);
 }
 
 static void skeleton_row(AsRect r) {
@@ -336,6 +413,7 @@ static int feed_input(Feed *f, int nvis, int *vis) {
     r = &f->rows[vis[f->cur]];
     as_list_nav(&r->shelf, true, SHELF_VIS);
     MetaPreview *p = feed_focused(f);
+    g_open_coll = r->coll_id;
     if (as_pressed(AS_CONFIRM)) open_preview(p);
     if (as_pressed(AS_SQUARE)) toggle_list(p);
     return 0;
@@ -369,7 +447,9 @@ static void feed_draw(Feed *f, AsRect area, bool focused) {
         if (r->state == ROW_LOADING) skeleton_row(sr);
         else {
             ShelfCtx c = { r, as_idx(f->id, vis[k] + f->generation * 64) };
-            AsHit hit = as_shelf(as_idx(c.id, 7777), sr, &r->shelf, POSTER_W, POSTER_GAP, cur, poster_item, &c);
+            float iw = r->kind == ROWK_COLLECTION && r->shape == 1 ? 192 : r->kind == ROWK_COLLECTION && r->shape == 2 ? 144 : POSTER_W;
+            AsHit hit = as_shelf(as_idx(c.id, 7777), sr, &r->shelf, iw, POSTER_GAP, cur, poster_item, &c);
+            if (hit.gesture != AS_G_NONE) g_open_coll = r->coll_id;
             if (hit.gesture == AS_G_TAP) {
                 if (k == f->cur && hit.index == r->shelf.index) open_preview(&r->list.items[hit.index]);
                 else { f->cur = k; f->vtarget = (float)k; as_list_focus(&r->shelf, hit.index, SHELF_VIS); }
@@ -413,6 +493,10 @@ static void hero_text(const MetaPreview *p, AsRect r) {
     as_txt_fit(AS_T_DISPLAY, p->name ? p->name : "", r.x, y, r.w, TH->text, AS_AL_LEFT);
     y += as_txt_h(AS_T_DISPLAY);
     char meta[160];
+    if (p->type && !strcmp(p->type, "folder")) {
+        as_txt_fit(AS_T_CALLOUT, "Collection folder  \xC2\xB7  open it to browse", r.x, y, r.w, TH->text2, AS_AL_LEFT);
+        return;
+    }
     int n = snprintf(meta, sizeof(meta), "%s", p->type && !strcmp(p->type, "series") ? "Series" : p->type && !strcmp(p->type, "movie") ? "Movie" : vn_type_label(p->type));
     if (p->release && *p->release && n < (int)sizeof(meta)) n += snprintf(meta + n, sizeof(meta) - n, "  \xC2\xB7  %.4s", p->release);
     if (p->rating > 0 && n < (int)sizeof(meta)) n += snprintf(meta + n, sizeof(meta) - n, "  \xC2\xB7  %.1f", p->rating);
@@ -437,8 +521,10 @@ static void tab_home(Main *m, bool input) {
     as_cut_top(&body, AS_U(1));
     if (nvis) feed_draw(f, body, true);
     else if (g_manifests_pending > 0 || feed_loading(f)) as_spinner(as_cx(body), as_cy(body), AS_U(4), TH->text2);
-    else as_empty(as_frame_body(), as_icon_grid, "Nothing to show yet", "Install an add-on with catalogs from the Add-ons tab", AS_R, "Add-ons");
+    else as_empty(as_frame_body(), as_icon_grid, "Nothing to show yet", "Install an add-on with catalogs in Settings \xE2\x80\xBA Add-ons, or turn rows on in Settings \xE2\x80\xBA Home screen", AS_NO_BTN, NULL);
 }
+
+/* ------------------------------------------------------------------ search + discover */
 
 static void search_cb(const char *text, void *ud) {
     Main *m = ud;
@@ -449,22 +535,292 @@ static void search_cb(const char *text, void *ud) {
     m->search_zone = 1;
 }
 
+typedef struct {
+    Main *m;
+    int gen;
+    AddonRef ref;
+    char *type, *id, *extra;
+    MetaList result;
+    int ok;
+} DiscJob;
+
+static void disc_work(void *ud) {
+    DiscJob *j = ud;
+    Addon stub;
+    addonref_stub(&j->ref, &stub);
+    AddonCatalog c;
+    memset(&c, 0, sizeof c);
+    c.type = j->type;
+    c.id = j->id;
+    j->ok = addon_fetch_catalog(&stub, &c, j->extra, &j->result) == 0;
+}
+
+static int disc_has(Discover *d, const char *id) {
+    for (int i = 0; id && i < d->n; i++) if (d->items[i].id && !strcmp(d->items[i].id, id)) return 1;
+    return 0;
+}
+
+static void disc_done(void *ud) {
+    DiscJob *j = ud;
+    Main *m = j->m;
+    if (vn_screen_release(&m->base) && j->gen == m->disc.gen) {
+        Discover *d = &m->disc;
+        d->loading = 0;
+        if (!j->ok && !d->n) d->failed = 1;
+        int added = 0;
+        for (int i = 0; i < j->result.count; i++) {
+            MetaPreview *p = &j->result.items[i];
+            if (!p->id || disc_has(d, p->id)) continue;
+            if (d->n == d->cap) {
+                int nc = d->cap ? d->cap * 2 : 100;
+                MetaPreview *g = realloc(d->items, sizeof(MetaPreview) * (size_t)nc);
+                if (!g) break;
+                d->items = g;
+                d->cap = nc;
+            }
+            d->items[d->n++] = *p;
+            memset(p, 0, sizeof *p);
+            added++;
+        }
+        if (!added) d->exhausted = 1;
+    }
+    metalist_free(&j->result);
+    addonref_free(&j->ref);
+    free(j->type);
+    free(j->id);
+    free(j->extra);
+    free(j);
+}
+
+static void disc_clear_items(Discover *d) {
+    MetaList l = { d->items, d->n };
+    metalist_free(&l);
+    d->items = NULL;
+    d->n = d->cap = 0;
+    d->exhausted = d->failed = d->loading = 0;
+    d->gen++;
+    memset(&d->grid, 0, sizeof d->grid);
+}
+
+static DCat *disc_cat(Discover *d) { return d->ncats ? &d->cats[AS_CLAMP(d->cat, 0, d->ncats - 1)] : NULL; }
+
+static void disc_fetch(Main *m) {
+    Discover *d = &m->disc;
+    DCat *c = disc_cat(d);
+    if (!c || d->loading || d->exhausted) return;
+    if (d->n && !c->c->supports_skip) { d->exhausted = 1; return; }
+    DiscJob *j = calloc(1, sizeof(DiscJob));
+    if (!j) return;
+    StrBuf e = { 0 };
+    if (d->genre >= 0 && d->genre < c->c->ngenres) {
+        char *g = url_encode_component(c->c->genres[d->genre], 0);
+        sb_printf(&e, "genre=%s", g ? g : "");
+        free(g);
+    }
+    if (d->n) sb_printf(&e, "%sskip=%d", e.s ? "&" : "", d->n);
+    j->m = m;
+    j->gen = d->gen;
+    j->ref = addonref_make(c->a);
+    j->type = xstrdup(c->c->type);
+    j->id = xstrdup(c->c->id);
+    j->extra = e.s;
+    d->loading = 1;
+    vn_screen_retain(&m->base);
+    jobs_submit(disc_work, disc_done, j);
+}
+
+static int browsable(const AddonCatalog *c) { return !c->search_required && !c->other_required; }
+
+static void disc_build_cats(Discover *d) {
+    for (int i = 0; i < d->ncats; i++) addonref_free(&d->cats[i].ref);
+    d->ncats = 0;
+    if (!d->ntypes) return;
+    const char *type = d->types[AS_CLAMP(d->type, 0, d->ntypes - 1)];
+    for (int a = 0; a < g_naddons; a++) {
+        Addon *ad = g_addons[a];
+        for (int k = 0; ad->loaded && k < ad->ncats && d->ncats < MAX_DCATS; k++)
+            if (browsable(&ad->cats[k]) && !strcmp(ad->cats[k].type, type))
+                d->cats[d->ncats++] = (DCat){ addonref_make(ad), ad, &ad->cats[k] };
+    }
+}
+
+static void disc_save(Discover *d) {
+    DCat *c = disc_cat(d);
+    if (d->ntypes) settings_set("discover.type", d->types[d->type]);
+    if (c) {
+        char k[600];
+        snprintf(k, sizeof k, "%s|%s", c->a->manifest_url, c->c->id);
+        settings_set("discover.cat", k);
+        settings_set("discover.genre", d->genre >= 0 && d->genre < c->c->ngenres ? c->c->genres[d->genre] : "");
+    }
+}
+
+static void disc_pick_genre(Discover *d, const char *want) {
+    DCat *c = disc_cat(d);
+    d->genre = -1;
+    if (!c) return;
+    for (int g = 0; want && *want && g < c->c->ngenres; g++) if (!strcmp(c->c->genres[g], want)) d->genre = g;
+    if (d->genre < 0 && c->c->genre_required && c->c->ngenres) d->genre = 0;   /* e.g. Cinemeta "New" needs a year */
+}
+
+static void disc_rebuild(Main *m) {
+    Discover *d = &m->disc;
+    d->built_version = g_addons_version;
+    for (int i = 0; i < d->ntypes; i++) free(d->types[i]);
+    d->ntypes = 0;
+    /* movie and series first, then other types in add-on order */
+    static const char *const PREF[] = { "movie", "series" };
+    for (int pass = 0; pass < 2; pass++)
+        for (int a = 0; a < g_naddons; a++)
+            for (int k = 0; g_addons[a]->loaded && k < g_addons[a]->ncats; k++) {
+                AddonCatalog *c = &g_addons[a]->cats[k];
+                if (!browsable(c)) continue;
+                int pref = !strcmp(c->type, PREF[0]) || !strcmp(c->type, PREF[1]);
+                if ((pass == 0) != pref) continue;
+                int dup = 0;
+                for (int t = 0; t < d->ntypes; t++) if (!strcmp(d->types[t], c->type)) dup = 1;
+                if (!dup && d->ntypes < MAX_DTYPES) d->types[d->ntypes++] = xstrdup(c->type);
+            }
+    if (d->ntypes > 1 && !strcmp(d->types[0], "series") && !strcmp(d->types[1], "movie")) { char *t = d->types[0]; d->types[0] = d->types[1]; d->types[1] = t; }
+    const char *st = settings_get("discover.type");
+    d->type = 0;
+    for (int t = 0; st && t < d->ntypes; t++) if (!strcmp(d->types[t], st)) d->type = t;
+    disc_build_cats(d);
+    const char *sc = settings_get("discover.cat");
+    d->cat = 0;
+    for (int i = 0; sc && i < d->ncats; i++) {
+        char k[600];
+        snprintf(k, sizeof k, "%s|%s", d->cats[i].a->manifest_url, d->cats[i].c->id);
+        if (!strcmp(k, sc)) d->cat = i;
+    }
+    disc_pick_genre(d, settings_get("discover.genre"));
+    disc_clear_items(d);
+    disc_fetch(m);
+}
+
+static void disc_choose(Main *m, int tag, int idx) {
+    Discover *d = &m->disc;
+    if (tag == 1 && idx != d->type) { d->type = idx; disc_build_cats(d); d->cat = 0; disc_pick_genre(d, NULL); }
+    else if (tag == 2 && idx != d->cat) { d->cat = idx; disc_pick_genre(d, NULL); }
+    else if (tag == 3) { DCat *c = disc_cat(d); int g = c && c->c->genre_required ? idx : idx - 1; if (g == d->genre) return; d->genre = g; }
+    else return;
+    disc_save(d);
+    disc_clear_items(d);
+    disc_fetch(m);
+}
+
+static void disc_open_chip(Main *m, int chip) {
+    Discover *d = &m->disc;
+    DCat *c = disc_cat(d);
+    const char *opts[MAX_DCATS + 160];
+    char labels[MAX_DCATS][160];
+    int n = 0, sel = 0;
+    if (chip == 0) {
+        for (int t = 0; t < d->ntypes; t++) opts[n++] = vn_type_label(d->types[t]);
+        sel = d->type;
+        vn_choice_open(&m->choice, "Type", opts, n, sel, 1);
+    } else if (chip == 1) {
+        for (int i = 0; i < d->ncats; i++) {
+            snprintf(labels[i], sizeof labels[i], "%s  \xC2\xB7  %s", d->cats[i].c->name ? d->cats[i].c->name : d->cats[i].c->id, d->cats[i].a->name ? d->cats[i].a->name : "");
+            opts[n++] = labels[i];
+        }
+        vn_choice_open(&m->choice, "Catalog", opts, n, d->cat, 2);
+    } else if (c) {
+        if (!c->c->genre_required) opts[n++] = "All genres";
+        for (int g = 0; g < c->c->ngenres && n < (int)AS_LEN(opts); g++) opts[n++] = c->c->genres[g];
+        sel = c->c->genre_required ? AS_MAX(d->genre, 0) : d->genre + 1;
+        if (n > 1 || c->c->genre_required) vn_choice_open(&m->choice, "Genre", opts, n, sel, 3);
+        else vn_toast("This catalog has no genres");
+    }
+}
+
+static void tab_discover(Main *m, AsRect body, bool input) {
+    Discover *d = &m->disc;
+    if (d->built_version != g_addons_version && g_manifests_pending == 0) disc_rebuild(m);
+    DCat *c = disc_cat(d);
+    const int cols = 8;
+    float hide = as_spring(as_id("vn.disc.hdr"), d->zone == 2 ? 1.f : 0.f, AS_SPRING_GLIDE);
+    const float hdr = AS_H_ROW + AS_U(2) + AS_H_CHIP + AS_U(1) + 24 + AS_U(2);
+    float off = -hdr * hide;
+
+    if (input) {
+        if (d->zone == 0) {
+            if (as_nav(AS_DOWN) && d->ntypes) { d->zone = 1; input = false; }
+            else if (as_pressed(AS_CONFIRM)) vn_text_open("Search movies and series", NULL, 0, search_cb, m);
+        } else if (d->zone == 1) {
+            if (as_nav(AS_LEFT) && d->chip > 0) d->chip--;
+            if (as_nav(AS_RIGHT) && d->chip < 2) d->chip++;
+            if (as_nav(AS_UP)) d->zone = 0;
+            if (as_nav(AS_DOWN) && d->n) { d->zone = 2; input = false; }   /* the press only moves focus into the grid */
+            else if (as_pressed(AS_CONFIRM)) disc_open_chip(m, d->chip);
+        } else if (as_nav(AS_UP) && d->grid.index < cols) { d->zone = 1; input = false; }
+    }
+
+    /* search field + filter chips (slide away while browsing the grid) */
+    as_clip_push(as_rect(0, body.y - AS_U(1), AS_SCREEN_W, body.h + AS_U(1)));
+    AsRect fr = as_rect(body.x, body.y + off, body.w, AS_H_ROW);
+    as_surface(fr, AS_R_LG, AS_SUNKEN, 0);
+    AsRowSpec field = { as_icon_search, "Search movies and series", NULL, NULL, AS_ACC_NONE };
+    if (as_row(as_id("vn.search.field"), fr, &field, d->zone == 0) == AS_G_TAP) { d->zone = 0; vn_text_open("Search movies and series", NULL, 0, search_cb, m); }
+    float y = as_bottom(fr) + AS_U(2);
+    as_txt(AS_T_HEADING, "Discover", body.x, y + (AS_H_CHIP - as_txt_h(AS_T_HEADING)) / 2 - AS_U(1), TH->text, AS_AL_LEFT);
+    char l0[64], l1[160], l2[96];
+    snprintf(l0, sizeof l0, "%s", d->ntypes ? vn_type_label(d->types[d->type]) : "Type");
+    snprintf(l1, sizeof l1, "%s", c ? (c->c->name ? c->c->name : c->c->id) : "Catalog");
+    snprintf(l2, sizeof l2, "%s", c && d->genre >= 0 && d->genre < c->c->ngenres ? c->c->genres[d->genre] : "All genres");
+    const char *labels[3] = { l0, l1, l2 };
+    float cx = body.x + AS_U(16);
+    for (int i = 0; i < 3; i++) {
+        float w = as_chip_w(labels[i]) + AS_U(3);
+        AsRect r = as_rect(cx, y - AS_U(1), w, AS_H_CHIP);
+        if (as_chip(as_idx(as_id("vn.disc.chip"), i), r, labels[i], true, d->zone == 1 && d->chip == i) == AS_G_TAP) { d->zone = 1; d->chip = i; disc_open_chip(m, i); }
+        as_icon_chevron_down(as_right(r) - AS_U(2), as_cy(r), AS_U(2), TH->text2);
+        cx += w + AS_U(1);
+    }
+    y += AS_H_CHIP;
+    if (c) {
+        char ctx[200];
+        snprintf(ctx, sizeof ctx, "%s  \xC2\xB7  %s", c->a->name ? c->a->name : "", vn_type_label(c->c->type));
+        as_txt(AS_T_META, ctx, body.x, y, TH->text3, AS_AL_LEFT);
+    }
+    y += 24 + AS_U(2);
+    AsRect ga = as_rect(body.x, y, body.w, as_bottom(body) - y);
+    as_clip_pop();
+
+    if (!d->ntypes && !g_manifests_pending)
+        as_empty(ga, as_icon_grid, "Nothing to discover yet", "Install an add-on with catalogs in Settings \xE2\x80\xBA Add-ons", AS_NO_BTN, NULL);
+    else if (!d->n) {
+        if (d->loading || g_manifests_pending) as_spinner(as_cx(ga), ga.y + AS_U(8), AS_U(4), TH->text2);
+        else if (d->failed) as_empty(ga, as_icon_warning, "Couldn't load this catalog", "Check your connection, or pick another catalog", AS_NO_BTN, NULL);
+        else as_empty(ga, as_icon_search, "Nothing here", "Try another genre or catalog", AS_NO_BTN, NULL);
+    } else {
+        int lp = -1;
+        int r = vn_poster_grid(as_id("vn.disc.grid"), ga, d->items, d->n, &d->grid, input && d->zone == 2, cols, &lp);
+        if (r >= 0) { d->zone = 2; open_preview(&d->items[r]); }
+        if (lp >= 0) toggle_list(&d->items[lp]);
+        /* endless scroll: fetch the next page near the end */
+        int rows = (d->n + cols - 1) / cols;
+        if (!d->loading && !d->exhausted && (d->grid.index / cols >= rows - 2 || d->grid.scroll_target >= rows - 2.5f)) disc_fetch(m);
+        if (d->loading) as_spinner(as_cx(ga), as_bottom(ga) - AS_U(2), AS_U(2), TH->text2);
+    }
+}
+
 static void tab_search(Main *m, bool input) {
     Feed *f = &m->search;
-    int vis[MAX_ROWS], nvis = f->query ? feed_visible(f, vis) : 0;
+    AsRect body = as_frame_body();
+    if (!f->query) { tab_discover(m, body, input); return; }
+    int vis[MAX_ROWS], nvis = feed_visible(f, vis);
     if (input) {
         if (m->search_zone == 0 || !nvis) {
             m->search_zone = 0;
             if (as_nav(AS_DOWN) && nvis) m->search_zone = 1;
             if (as_pressed(AS_CONFIRM)) vn_text_open("Search movies and series", f->query, 0, search_cb, m);
         } else if (feed_input(f, nvis, vis)) m->search_zone = 0;
+        if (as_pressed(AS_TRIANGLE)) vn_text_open("Search movies and series", f->query, 0, search_cb, m);
     }
-    if (input && as_pressed(AS_TRIANGLE)) vn_text_open("Search movies and series", f->query, 0, search_cb, m);
     MetaPreview *p = m->search_zone == 1 ? feed_focused(f) : NULL;
     if (p) as_ambient(as_art_color(&(AsArt){ .title = p->name }));
-    AsRect body = as_frame_body();
-    AsRowSpec field = { as_icon_search, f->query ? f->query : "Search movies and series", NULL, NULL, AS_ACC_NONE };
-    if (!f->query) field.label = "Search movies and series";
+    AsRowSpec field = { as_icon_search, f->query, "Back returns to Discover", NULL, AS_ACC_NONE };
     AsRect fr = as_cut_top(&body, AS_H_ROW);
     as_surface(fr, AS_R_LG, AS_SUNKEN, 0);
     if (as_row(as_id("vn.search.field"), fr, &field, m->search_zone == 0) == AS_G_TAP) {
@@ -472,316 +828,58 @@ static void tab_search(Main *m, bool input) {
         vn_text_open("Search movies and series", f->query, 0, search_cb, m);
     }
     as_cut_top(&body, AS_U(3));
-    if (!f->query) {
-        as_empty(body, as_icon_film, "Find something to watch", "Searches every installed add-on that supports search", AS_CONFIRM, "Type a title");
-    } else if (nvis) {
-        feed_draw(f, body, m->search_zone == 1);
-    } else if (feed_loading(f)) {
-        as_spinner(as_cx(body), as_cy(body), AS_U(4), TH->text2);
-    } else {
+    if (nvis) feed_draw(f, body, m->search_zone == 1);
+    else if (feed_loading(f)) as_spinner(as_cx(body), as_cy(body), AS_U(4), TH->text2);
+    else {
         char line[300];
         snprintf(line, sizeof(line), "Nothing matched \xE2\x80\x9C%s\xE2\x80\x9D. Try another title.", f->query);
         as_empty(body, as_icon_search, "No results", line, AS_TRIANGLE, "Search again");
     }
 }
 
+/* ------------------------------------------------------------------ my list */
+
 static void tab_list(Main *m, bool input) {
-    const LibraryItem *items[200];
-    int n = library_list(items, 200);
+    const LibraryItem *items[300];
+    int n = library_list(items, 300);
     AsRect body = as_frame_body();
+    bool signed_in = account_signed_in();
+    if (input && signed_in && as_pressed(AS_TRIANGLE)) { account_sync_now(); vn_toast("Syncing My List with Nuvio\xE2\x80\xA6"); }
+    if (signed_in) {   /* where the list comes from */
+        AsRect st = as_cut_top(&body, AS_U(4));
+        char line[200];
+        SyncState ss = account_sync_state();
+        snprintf(line, sizeof line, "%d title%s  \xC2\xB7  synced with Nuvio (%s)%s", n, n == 1 ? "" : "s",
+                 account_profile_name() ? account_profile_name() : "Main",
+                 ss == SYNC_RUNNING ? "  \xC2\xB7  syncing\xE2\x80\xA6" : ss == SYNC_ERROR ? "  \xC2\xB7  last sync failed" : "");
+        as_icon_refresh(st.x + AS_U(1), as_cy(st), AS_U(2), ss == SYNC_ERROR ? TH->danger : TH->text3);
+        as_txt_mid(AS_T_META, line, as_rect(st.x + AS_U(3), st.y, st.w, st.h), TH->text2, AS_AL_LEFT);
+        as_cut_top(&body, AS_U(1));
+    }
     if (!n) {
-        as_empty(body, as_icon_heart, "Your list is empty", "Press \xE2\x96\xA1 on any title to save it here for later", AS_NO_BTN, NULL);
+        if (signed_in && account_sync_state() == SYNC_RUNNING) as_spinner(as_cx(body), as_cy(body), AS_U(4), TH->text2);
+        else as_empty(body, as_icon_heart, "Your list is empty",
+                      signed_in ? "Titles you save in Nuvio or here appear in this list. Press Square on any title to add it."
+                                : "Press Square on any title to save it. Sign in under Settings \xE2\x80\xBA Account to bring your Nuvio list.",
+                      AS_NO_BTN, NULL);
         return;
     }
-    const int cols = 7;
-    const float gap = AS_U(3);
-    const float cw = floorf((body.w - gap * (cols - 1)) / cols);
-    const int pw = (int)cw, ph = (int)roundf(cw * 1.5f);
-    const float rh = ph + AS_U(1) + 24 + 20 + AS_U(3);
-    m->grid.cols = cols;
-    m->grid.count = n;
-    m->grid.index = AS_CLAMP(m->grid.index, 0, n - 1);
-    float vis_rows = body.h / rh;
-    if (input) {
-        as_grid_nav(&m->grid, vis_rows);
-        const LibraryItem *it = items[m->grid.index];
-        MetaPreview p = { .id = it->id, .type = it->type, .name = it->name, .poster = it->poster };
-        if (as_pressed(AS_CONFIRM)) open_preview(&p);
-        if (as_pressed(AS_SQUARE)) { toggle_list(&p); return; }
-    }
-    int rows = (n + cols - 1) / cols;
-    float maxs = AS_MAX(0.f, rows - vis_rows);
-    m->grid.scroll_target = AS_CLAMP(m->grid.scroll_target, 0, maxs);
-    float pos = as_touch_scroll(as_id("vn.list.scroll"), body, false, &m->grid.scroll_target, rh, maxs);
-    as_clip_push(as_rect(0, body.y - AS_U(1), AS_SCREEN_W, body.h + AS_U(1)));
-    for (int i = 0; i < n; i++) {
-        int r = i / cols, c = i % cols;
-        float y = roundf(body.y + (r - pos) * rh);
-        if (y > as_bottom(body) || y + rh < body.y) continue;
-        const LibraryItem *it = items[i];
-        AsArt a = vn_cover_art(it->poster, pw, ph, it->name, vn_type_label(it->type));
-        if (i == m->grid.index) as_ambient(as_art_color(&a));
-        AsGesture g = as_cover(as_idx(as_id("vn.list.cover"), i), as_rect(body.x + c * (cw + gap), y, cw, rh), (float)pw / ph, &a, i == m->grid.index);
-        if (g == AS_G_TAP) {
-            MetaPreview p = { .id = it->id, .type = it->type, .name = it->name, .poster = it->poster };
-            if (i == m->grid.index) open_preview(&p);
-            else as_grid_focus(&m->grid, i, vis_rows);
-        } else if (g == AS_G_LONG_PRESS) {
-            MetaPreview p = { .id = it->id, .type = it->type, .name = it->name, .poster = it->poster };
-            toggle_list(&p);
-        }
-    }
-    as_clip_pop();
+    MetaPreview *mp = calloc((size_t)n, sizeof(MetaPreview));
+    if (!mp) return;
+    for (int i = 0; i < n; i++) mp[i] = (MetaPreview){ .id = items[i]->id, .type = items[i]->type, .name = items[i]->name, .poster = items[i]->poster };
+    int lp = -1;
+    int r = vn_poster_grid(as_id("vn.list.grid"), body, mp, n, &m->grid, input, 7, &lp);
+    if (r >= 0) open_preview(&mp[r]);
+    else if (lp >= 0) toggle_list(&mp[lp]);
+    free(mp);   /* the strings belong to the library */
 }
 
-/* -------- add-ons */
-
-static void install_cb(const char *text, void *ud) {
-    (void)ud;
-    if (text && *text) reg_install(text);
-}
-
-static void addon_detail(const Addon *a, char *out, size_t n) {
-    if (a->failed) { snprintf(out, n, "Couldn't load this add-on"); return; }
-    if (!a->loaded) { snprintf(out, n, "Loading\xE2\x80\xA6"); return; }
-    char what[96] = "";
-    int has_cat = a->ncats > 0, has_stream = addon_supports(a, "stream", NULL, NULL), has_meta = addon_supports(a, "meta", NULL, NULL);
-    snprintf(what, sizeof(what), "%s%s%s%s%s", has_cat ? "Catalogs" : "", has_cat && (has_meta || has_stream) ? ", " : "",
-             has_meta ? "details" : "", has_meta && has_stream ? ", " : "", has_stream ? "streams" : "");
-    if (what[0] >= 'a' && what[0] <= 'z') what[0] = (char)(what[0] - 32);
-    snprintf(out, n, "%s%s%s", a->version ? "v" : "", a->version ? a->version : "", what[0] ? "" : "");
-    size_t l = strlen(out);
-    if (what[0]) snprintf(out + l, n - l, "%s%s", l ? "  \xC2\xB7  " : "", what);
-}
-
-static void tab_addons(Main *m, bool input) {
-    int count = g_naddons + 1;
-    if (m->addons.count != count) as_list_set(&m->addons, count, AS_CLAMP(m->addons.index, 0, count - 1));
-    AsRect body = as_frame_body();
-    const float rh = AS_H_ROW_DETAIL + AS_U(1);
-    float vis = body.h / rh;
-    if (input) {
-        as_list_nav(&m->addons, false, vis);
-        if (as_pressed(AS_CONFIRM) || as_pressed(AS_TRIANGLE)) {
-            if (m->addons.index == 0) {
-                if (as_pressed(AS_CONFIRM)) vn_text_open("Add-on link (manifest.json or stremio://)", "", 0, install_cb, NULL);
-            } else { m->sheet = 1; m->sheet_focus = 0; }
-        }
-    }
-    float maxs = AS_MAX(0.f, count - vis);
-    m->addons.scroll_target = AS_CLAMP(m->addons.scroll_target, 0, maxs);
-    float pos = as_touch_scroll(as_id("vn.addons.scroll"), body, false, &m->addons.scroll_target, rh, maxs);
-    as_clip_push(as_rect(0, body.y - AS_U(1), AS_SCREEN_W, body.h + AS_U(1)));
-    for (int i = 0; i < count; i++) {
-        float y = roundf(body.y + (i - pos) * rh);
-        if (y > as_bottom(body) || y + rh < body.y) continue;
-        AsRowSpec row;
-        memset(&row, 0, sizeof(row));
-        char detail[160];
-        if (i == 0) {
-            row.icon = as_icon_plus;
-            row.label = "Install add-on";
-            row.detail = "Paste a manifest link from any Stremio-compatible add-on";
-            row.acc = AS_ACC_CHEVRON;
-        } else {
-            const Addon *a = g_addons[i - 1];
-            addon_detail(a, detail, sizeof(detail));
-            row.icon = a->failed ? as_icon_warning : as_icon_grid;
-            row.label = a->name ? a->name : a->manifest_url;
-            row.detail = detail;
-            row.acc = AS_ACC_ICON;
-            row.acc_icon = as_icon_more;
-            row.danger = a->failed;
-        }
-        AsGesture g = as_row(as_idx(as_id("vn.addon.row"), i), as_rect(body.x, y, body.w, AS_H_ROW_DETAIL), &row, input && i == m->addons.index);
-        if (g == AS_G_TAP || g == AS_G_LONG_PRESS) {
-            as_list_focus(&m->addons, i, vis);
-            if (i == 0) vn_text_open("Add-on link (manifest.json or stremio://)", "", 0, install_cb, NULL);
-            else { m->sheet = 1; m->sheet_focus = 0; }
-        }
-    }
-    as_clip_pop();
-}
-
-static void addon_sheet(Main *m) {
-    float open = as_spring(as_id("vn.addon.sheet"), m->sheet ? 1.f : 0.f, AS_SPRING_GLIDE);
-    if (open < 0.01f) return;
-    int idx = m->addons.index - 1;
-    if (idx < 0 || idx >= g_naddons) { m->sheet = 0; return; }
-    const Addon *a = g_addons[idx];
-    AsRowSpec rows[3];
-    memset(rows, 0, sizeof(rows));
-    rows[0] = (AsRowSpec){ .icon = as_icon_chevron_up, .label = "Move up", .disabled = idx == 0 };
-    rows[1] = (AsRowSpec){ .icon = as_icon_chevron_down, .label = "Move down", .disabled = idx == g_naddons - 1 };
-    rows[2] = (AsRowSpec){ .icon = as_icon_trash, .label = "Remove add-on", .danger = true };
-    if (m->sheet && m->dlg == DLG_NONE) {
-        if (as_nav(AS_UP) && m->sheet_focus > 0) m->sheet_focus--;
-        if (as_nav(AS_DOWN) && m->sheet_focus < 2) m->sheet_focus++;
-        if (as_pressed(AS_BACK) || as_pressed(AS_TRIANGLE)) m->sheet = 0;
-        else if (as_pressed(AS_CONFIRM)) {
-            if (m->sheet_focus == 0 && idx > 0) { reg_move(idx, -1); m->addons.index--; }
-            else if (m->sheet_focus == 1 && idx < g_naddons - 1) { reg_move(idx, 1); m->addons.index++; }
-            else if (m->sheet_focus == 2) { m->dlg = DLG_REMOVE; m->dlg_focus = 0; }
-        }
-        as_input_consume();
-    }
-    as_scrim(open * 0.8f);
-    as_alpha_push(open);
-    float gh = as_group_h(rows, 3);
-    float h = AS_U(4) * 2 + as_txt_h(AS_T_TITLE) + as_txt_h(AS_T_META) + AS_U(2) + gh;
-    AsRect sr = as_rect(AS_U(18), AS_SCREEN_H - h + AS_U(3), AS_SCREEN_W - AS_U(36), h);
-    AsRect c = as_sheet(sr, open, false);
-    as_txt_fit(AS_T_TITLE, a->name ? a->name : "Add-on", c.x, c.y, c.w, TH->text, AS_AL_LEFT);
-    as_txt_fit(AS_T_META, a->manifest_url, c.x, c.y + as_txt_h(AS_T_TITLE), c.w, TH->text3, AS_AL_LEFT);
-    AsHit hit = { -1, AS_G_NONE };
-    as_group(as_id("vn.addon.sheet.g"), c.x, c.y + as_txt_h(AS_T_TITLE) + as_txt_h(AS_T_META) + AS_U(2), c.w, rows, 3, m->sheet ? m->sheet_focus : -1, &hit);
-    if (hit.gesture == AS_G_TAP && m->sheet) {
-        m->sheet_focus = hit.index;
-        as_input_inject(AS_CONFIRM);
-    }
-    as_alpha_pop();
-}
-
-/* -------- account */
-
-static void set_email(const char *text, void *ud) {
-    Main *m = ud;
-    if (text) snprintf(m->email, sizeof(m->email), "%s", text);
-}
-
-static void set_pass(const char *text, void *ud) {
-    Main *m = ud;
-    if (text) snprintf(m->pass, sizeof(m->pass), "%s", text);
-}
-
-static void sign_in_done(int ok, const char *message, void *ud) {
-    Main *m = ud;
-    if (!vn_screen_release(&m->base)) return;
-    m->busy = 0;
-    if (ok) {
-        memset(m->pass, 0, sizeof(m->pass));
-        m->acc_focus = 1;
-        vn_toast_ok(message && *message ? message : "Signed in");
-    } else vn_toast_err(message && *message ? message : "Couldn't sign in");
-}
-
-static void start_sign_in(Main *m, int create) {
-    if (m->busy) return;
-    if (!m->email[0] || !m->pass[0]) { vn_toast_err("Enter your email and password first"); return; }
-    m->busy = 1 + create;
-    vn_screen_retain(&m->base);
-    account_sign_in(m->email, m->pass, create, sign_in_done, m);
-}
-
-static void fmt_ago(char *out, size_t n, uint64_t at) {
-    if (!at) { snprintf(out, n, "Not synced yet"); return; }
-    uint64_t s = (now_ms() - at) / 1000;
-    if (s < 60) snprintf(out, n, "Synced just now");
-    else if (s < 3600) snprintf(out, n, "Synced %d min ago", (int)(s / 60));
-    else snprintf(out, n, "Synced %d h ago", (int)(s / 3600));
-}
-
-static void tab_account(Main *m, bool input) {
-    AsRect body = as_frame_body();
-    AsRect left = as_cut_left(&body, AS_U(40));
-    as_cut_left(&body, AS_U(4));
-    /* intro column */
-    float y = left.y;
-    as_txt(AS_T_TITLE, account_signed_in() ? "Your account" : "Nuvio account", left.x, y, TH->text, AS_AL_LEFT);
-    y += as_txt_h(AS_T_TITLE) + AS_U(1);
-    y += as_txt_wrap(AS_T_CALLOUT, account_signed_in()
-                     ? "Your watch progress, My List and add-ons stay in step with Nuvio on your phone, TV and computer."
-                     : "Sign in with your Nuvio account to sync watch progress, My List and add-ons with your other devices.",
-                     left.x, y, left.w, TH->text2, AS_AL_LEFT, 5);
-    y += AS_U(3);
-    as_txt(AS_T_META, "VitaNuvio 1.0  \xC2\xB7  nuvio.tv", left.x, as_bottom(left) - as_txt_h(AS_T_META), TH->text3, AS_AL_LEFT);
-
-    if (!account_signed_in()) {
-        char dots[40];
-        size_t pl = strlen(m->pass);
-        memset(dots, 0, sizeof(dots));
-        for (size_t i = 0; i < pl && i < 12; i++) memcpy(dots + i * 3, "\xE2\x80\xA2", 3);
-        AsRowSpec rows[2];
-        memset(rows, 0, sizeof(rows));
-        rows[0] = (AsRowSpec){ .icon = as_icon_user, .label = "Email", .value = m->email[0] ? m->email : "Not set", .acc = AS_ACC_VALUE };
-        rows[1] = (AsRowSpec){ .icon = as_icon_info, .label = "Password", .value = pl ? dots : "Not set", .acc = AS_ACC_VALUE };
-        if (input) {
-            if (as_nav(AS_UP)) m->acc_focus = m->acc_focus >= 2 ? 1 : AS_MAX(0, m->acc_focus - 1);
-            if (as_nav(AS_DOWN)) m->acc_focus = m->acc_focus < 2 ? m->acc_focus + 1 : m->acc_focus;
-            if (as_nav(AS_LEFT) && m->acc_focus == 3) m->acc_focus = 2;
-            if (as_nav(AS_RIGHT) && m->acc_focus == 2) m->acc_focus = 3;
-            if (as_pressed(AS_CONFIRM)) {
-                if (m->acc_focus == 0) vn_text_open("Email", m->email, 0, set_email, m);
-                else if (m->acc_focus == 1) vn_text_open("Password", "", 1, set_pass, m);
-                else start_sign_in(m, m->acc_focus == 3);
-            }
-        }
-        m->acc_focus = AS_CLAMP(m->acc_focus, 0, 3);
-        AsHit hit = { -1, AS_G_NONE };
-        float gh = as_group(as_id("vn.acc.form"), body.x, body.y, body.w, rows, 2, input && m->acc_focus < 2 ? m->acc_focus : -1, &hit);
-        if (hit.gesture == AS_G_TAP) { m->acc_focus = hit.index; as_input_inject(AS_CONFIRM); }
-        float by = body.y + gh + AS_U(3);
-        AsButtonSpec in = { m->busy == 1 ? "Signing in\xE2\x80\xA6" : "Sign in", NULL, AS_CONFIRM, AS_BTN_PRIMARY, m->busy != 0, false };
-        AsButtonSpec mk = { m->busy == 2 ? "Creating\xE2\x80\xA6" : "Create account", NULL, AS_NO_BTN, AS_BTN_SECONDARY, m->busy != 0, false };
-        AsRect b1 = as_rect(body.x, by, as_button_w(&in), AS_H_BUTTON);
-        AsRect b2 = as_rect(as_right(b1) + AS_U(2), by, as_button_w(&mk), AS_H_BUTTON);
-        if (as_button(as_id("vn.acc.in"), b1, &in, input && m->acc_focus == 2) == AS_G_TAP) { m->acc_focus = 2; start_sign_in(m, 0); }
-        if (as_button(as_id("vn.acc.mk"), b2, &mk, input && m->acc_focus == 3) == AS_G_TAP) { m->acc_focus = 3; start_sign_in(m, 1); }
-        if (m->busy) as_spinner(as_right(b2) + AS_U(4), as_cy(b2), AS_U(3), TH->text2);
-        return;
-    }
-
-    char synced[64], profile[96];
-    fmt_ago(synced, sizeof(synced), account_last_sync());
-    SyncState ss = account_sync_state();
-    const char *sync_detail = ss == SYNC_RUNNING ? "Syncing\xE2\x80\xA6" : ss == SYNC_ERROR && account_sync_message() ? account_sync_message() : synced;
-    int np = account_profile_count();
-    snprintf(profile, sizeof(profile), "%s", account_profile_name() ? account_profile_name() : "Default");
-    AsRowSpec rows[4];
-    memset(rows, 0, sizeof(rows));
-    rows[0] = (AsRowSpec){ .icon = as_icon_user, .label = "Signed in as", .detail = account_email(), .acc = AS_ACC_NONE, .disabled = false };
-    rows[1] = (AsRowSpec){ .icon = as_icon_display, .label = "Profile", .value = profile, .acc = np > 1 ? AS_ACC_CYCLE : AS_ACC_VALUE };
-    rows[2] = (AsRowSpec){ .icon = as_icon_refresh, .label = "Sync now", .detail = sync_detail, .acc = AS_ACC_NONE, .danger = ss == SYNC_ERROR };
-    rows[3] = (AsRowSpec){ .icon = as_icon_close, .label = "Sign out", .danger = true };
-    m->acc_focus = AS_CLAMP(m->acc_focus, 1, 3);
-    int act = -1;
-    if (input) {
-        if (as_nav(AS_UP) && m->acc_focus > 1) m->acc_focus--;
-        if (as_nav(AS_DOWN) && m->acc_focus < 3) m->acc_focus++;
-        if (as_pressed(AS_CONFIRM)) act = m->acc_focus;
-        if (m->acc_focus == 1 && (as_nav(AS_LEFT) || as_nav(AS_RIGHT))) act = 1;
-    }
-    AsHit hit = { -1, AS_G_NONE };
-    as_group(as_id("vn.acc.in.g"), body.x, body.y, body.w, rows, 4, input ? m->acc_focus : -1, &hit);
-    if (hit.gesture == AS_G_TAP && hit.index >= 1) { m->acc_focus = hit.index; act = hit.index; }
-    if (act == 1 && np > 1) {
-        int cur = account_profile(), pos = 0;
-        for (int i = 0; i < np; i++) { int idx; account_profile_name_at(i, &idx); if (idx == cur) pos = i; }
-        int idx = 0;
-        account_profile_name_at((pos + (as_nav(AS_LEFT) ? np - 1 : 1)) % np, &idx);
-        account_set_profile(idx);
-    } else if (act == 2) account_sync_now();
-    else if (act == 3) { m->dlg = DLG_SIGNOUT; m->dlg_focus = 0; }
-}
-
-/* ------------------------------------------------------------------ dialogs */
+/* ------------------------------------------------------------------ dialogs + frame */
 
 static void run_dialog(Main *m) {
-    static int last = DLG_NONE;
-    if (m->dlg != DLG_NONE) last = m->dlg;
     float open = as_spring(as_id("vn.main.dlg"), m->dlg != DLG_NONE ? 1.f : 0.f, AS_SPRING_GLIDE);
     if (open < 0.01f) return;
-    AsDialog d;
-    memset(&d, 0, sizeof(d));
-    char body[300];
-    if (last == DLG_QUIT) { d.title = "Quit VitaNuvio?"; d.body = NULL; d.cancel = "Stay"; d.confirm = "Quit"; }
-    else if (last == DLG_REMOVE) {
-        int idx = m->addons.index - 1;
-        snprintf(body, sizeof(body), "%s will be removed from this Vita%s.", idx >= 0 && idx < g_naddons && g_addons[idx]->name ? g_addons[idx]->name : "This add-on",
-                 account_signed_in() ? " and your Nuvio account" : "");
-        d.title = "Remove add-on?"; d.body = body; d.cancel = "Cancel"; d.confirm = "Remove"; d.destructive = true;
-    } else { d.title = "Sign out?"; d.body = "Your progress stays on this Vita. Sign in again any time to sync."; d.cancel = "Cancel"; d.confirm = "Sign out"; d.destructive = true; }
-    d.focus = m->dlg_focus;
+    AsDialog d = { "Quit VitaNuvio?", NULL, "Stay", "Quit", false, m->dlg_focus };
     int res = -1;
     if (m->dlg != DLG_NONE) {
         if (as_nav(AS_LEFT)) m->dlg_focus = 0;
@@ -794,40 +892,29 @@ static void run_dialog(Main *m) {
     int t = as_dialog(as_id("vn.main.dialog"), &d, open);
     if (t >= 0 && m->dlg != DLG_NONE) res = t;
     if (res < 0 || m->dlg == DLG_NONE) return;
-    int which = m->dlg;
     m->dlg = DLG_NONE;
-    if (res != 1) return;
-    if (which == DLG_QUIT) vn_request_exit();
-    else if (which == DLG_REMOVE) {
-        int idx = m->addons.index - 1;
-        reg_remove(idx);
-        m->sheet = 0;
-        vn_toast("Add-on removed");
-    } else if (which == DLG_SIGNOUT) {
-        account_sign_out();
-        m->acc_focus = 0;
-        vn_toast("Signed out");
-    }
+    if (res == 1) vn_request_exit();
 }
-
-/* ------------------------------------------------------------------ frame */
 
 static void main_frame(VnScreen *s) {
     Main *m = (Main *)s;
-    if (g_addons_version != m->built_version && g_manifests_pending == 0) {
+    if ((g_addons_version != m->built_version || g_coll_version != m->coll_version) && g_manifests_pending == 0) {
         m->built_version = g_addons_version;
+        m->coll_version = g_coll_version;
         m->local_version = g_local_version;
         feed_build(m, &m->home);
     } else if (g_local_version != m->local_version) refresh_local_rows(m);
 
-    bool modal = m->dlg != DLG_NONE || m->sheet || vn_text_active();
+    bool modal = m->dlg != DLG_NONE || m->choice.open || vn_text_active();
     bool input = !modal;
     if (input) {
         int old = m->tab;
         as_tabs_nav(&m->tab, T_COUNT, false);
         if (m->tab != old) as_input_consume();
         if (as_pressed(AS_BACK)) {
-            if (m->tab == T_SEARCH && m->search_zone == 1) m->search_zone = 0;
+            if (m->tab == T_SEARCH && m->search.query && m->search_zone == 1) m->search_zone = 0;
+            else if (m->tab == T_SEARCH && m->search.query) { feed_clear(&m->search); free(m->search.query); m->search.query = NULL; m->search_zone = 0; }
+            else if (m->tab == T_SEARCH && m->disc.zone > 0) m->disc.zone--;
             else if (m->tab != T_HOME) m->tab = T_HOME;
             else { m->dlg = DLG_QUIT; m->dlg_focus = 1; }
             input = false;
@@ -835,10 +922,7 @@ static void main_frame(VnScreen *s) {
     }
     if (m->tab != T_HOME) as_ambient(as_hexa(0, 0));
     as_backdrop();
-    if (m->tab == T_HOME) {
-        /* backdrop art goes under the bar */
-        tab_home(m, input);
-    }
+    if (m->tab == T_HOME) tab_home(m, input);   /* its artwork goes under the bar */
     AsRect bar = as_frame_top();
     int t = as_tabs(as_id("vn.tabs"), bar, TABS, T_COUNT, m->tab);
     if (t >= 0 && !modal) m->tab = t;
@@ -846,8 +930,7 @@ static void main_frame(VnScreen *s) {
     switch (m->tab) {
     case T_SEARCH: tab_search(m, input); break;
     case T_LIST: tab_list(m, input); break;
-    case T_ADDONS: tab_addons(m, input); break;
-    case T_ACCOUNT: tab_account(m, input); break;
+    case T_SETTINGS: vn_settings_tab(input); break;
     default: break;
     }
 
@@ -861,27 +944,28 @@ static void main_frame(VnScreen *s) {
         h[nh++] = (AsHint){ AS_BACK, 0, "Quit" };
         break;
     case T_SEARCH:
-        if (m->search_zone == 0) h[nh++] = (AsHint){ AS_CONFIRM, 0, "Type" };
+        if (!m->search.query) {
+            h[nh++] = (AsHint){ AS_CONFIRM, 0, m->disc.zone == 0 ? "Type" : m->disc.zone == 1 ? "Choose" : "Open" };
+            if (m->disc.zone == 2) h[nh++] = (AsHint){ AS_SQUARE, 0, "My List" };
+        } else if (m->search_zone == 0) h[nh++] = (AsHint){ AS_CONFIRM, 0, "Type" };
         else { h[nh++] = (AsHint){ AS_CONFIRM, 0, "Open" }; h[nh++] = (AsHint){ AS_TRIANGLE, 0, "New search" }; }
         h[nh++] = (AsHint){ AS_BACK, 0, "Back" };
         break;
     case T_LIST:
         h[nh++] = (AsHint){ AS_CONFIRM, 0, "Open" };
         h[nh++] = (AsHint){ AS_SQUARE, 0, "Remove" };
-        h[nh++] = (AsHint){ AS_BACK, 0, "Back" };
-        break;
-    case T_ADDONS:
-        h[nh++] = (AsHint){ AS_CONFIRM, 0, m->addons.index == 0 ? "Install" : "Options" };
+        if (account_signed_in()) h[nh++] = (AsHint){ AS_TRIANGLE, 0, "Sync" };
         h[nh++] = (AsHint){ AS_BACK, 0, "Back" };
         break;
     default:
-        h[nh++] = (AsHint){ AS_CONFIRM, 0, "Select" };
+        h[nh++] = (AsHint){ AS_CONFIRM, 0, "Open" };
         h[nh++] = (AsHint){ AS_BACK, 0, "Back" };
         break;
     }
     as_hints(as_frame_hints(), h, nh);
 
-    addon_sheet(m);
+    int c = vn_choice_frame(&m->choice);
+    if (c >= 0) disc_choose(m, m->choice.tag, c);
     run_dialog(m);
 }
 
@@ -895,7 +979,10 @@ static void main_destroy(VnScreen *s) {
     feed_clear(&m->home);
     feed_clear(&m->search);
     free(m->search.query);
-    memset(m->pass, 0, sizeof(m->pass));
+    disc_clear_items(&m->disc);
+    for (int i = 0; i < m->disc.ntypes; i++) free(m->disc.types[i]);
+    for (int i = 0; i < m->disc.ncats; i++) addonref_free(&m->disc.cats[i].ref);
+    vn_choice_free(&m->choice);
 }
 
 VnScreen *scr_main_create(void) {
@@ -907,6 +994,7 @@ VnScreen *scr_main_create(void) {
     m->home.id = as_id("vn.feed.home");
     m->search.id = as_id("vn.feed.search");
     m->built_version = -1;
+    m->disc.built_version = -1;
     m->local_version = g_local_version;
     const char *tab = getenv("VN_TAB");
     if (tab) m->tab = AS_CLAMP(atoi(tab), 0, T_COUNT - 1);

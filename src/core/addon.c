@@ -108,6 +108,8 @@ static void addon_clear_manifest(Addon *a) {
     a->nres = 0;
     for (int i = 0; i < a->ncats; i++) {
         free(a->cats[i].type); free(a->cats[i].id); free(a->cats[i].name);
+        for (int g = 0; g < a->cats[i].ngenres; g++) free(a->cats[i].genres[g]);
+        free(a->cats[i].genres);
     }
     free(a->cats);
     a->cats = NULL;
@@ -169,20 +171,48 @@ int addon_parse_manifest(Addon *a, const char *json, unsigned long len) {
                     } else if (req) {
                         ac->requires_other_extra = 1;
                     }
+                    if (strcmp(en, "genre") == 0) {
+                        ac->supports_genre = 1;
+                        if (req) ac->genre_required = 1;
+                        JNode *opts = json_arr(e, "options");
+                        if (opts && opts->len > 0 && !ac->genres) {
+                            ac->genres = calloc((size_t)opts->len, sizeof(char *));
+                            for (JNode *o = opts->child; o && ac->genres; o = o->next)
+                                if (o->type == J_STR && o->str[0]) ac->genres[ac->ngenres++] = xstrdup(o->str);
+                        }
+                    } else if (strcmp(en, "skip") == 0) {
+                        ac->supports_skip = 1;
+                    } else if (req && strcmp(en, "search") != 0) {
+                        ac->other_required = 1;
+                    }
                 }
+            }
+            /* legacy catalog-level genre list */
+            JNode *lg = json_arr(c, "genres");
+            if (lg && lg->len > 0 && !ac->genres) {
+                ac->genres = calloc((size_t)lg->len, sizeof(char *));
+                for (JNode *o = lg->child; o && ac->genres; o = o->next)
+                    if (o->type == J_STR && o->str[0]) ac->genres[ac->ngenres++] = xstrdup(o->str);
             }
             /* legacy extraSupported / extraRequired */
             JNode *es = json_arr(c, "extraSupported");
             if (es)
-                for (JNode *e = es->child; e; e = e->next)
-                    if (e->type == J_STR && strcmp(e->str, "search") == 0) ac->supports_search = 1;
+                for (JNode *e = es->child; e; e = e->next) {
+                    if (e->type != J_STR) continue;
+                    if (strcmp(e->str, "search") == 0) ac->supports_search = 1;
+                    else if (strcmp(e->str, "genre") == 0) ac->supports_genre = 1;
+                    else if (strcmp(e->str, "skip") == 0) ac->supports_skip = 1;
+                }
             JNode *er = json_arr(c, "extraRequired");
             if (er)
                 for (JNode *e = er->child; e; e = e->next) {
                     if (e->type != J_STR) continue;
                     if (strcmp(e->str, "search") == 0) ac->search_required = 1;
                     else ac->requires_other_extra = 1;
+                    if (strcmp(e->str, "genre") == 0) ac->genre_required = ac->supports_genre = 1;
+                    else if (strcmp(e->str, "search") != 0) ac->other_required = 1;
                 }
+            if (ac->ngenres) ac->supports_genre = 1;
         }
     }
     a->loaded = 1;

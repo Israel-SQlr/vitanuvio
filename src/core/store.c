@@ -559,7 +559,7 @@ int library_list(const LibraryItem **out, int max) {
 /* ------------------------------------------------------------------ */
 /* settings                                                           */
 
-#define MAX_SETTINGS 32
+#define MAX_SETTINGS 96
 static char *g_set_keys[MAX_SETTINGS], *g_set_vals[MAX_SETTINGS];
 static int g_nset = 0;
 

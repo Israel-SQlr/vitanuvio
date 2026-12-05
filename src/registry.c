@@ -336,3 +336,71 @@ void vn_strip_symbols(char *s) {
     }
     *w = 0;
 }
+
+/* ------------------------------------------------------------------ home rows */
+
+int vn_setting_on(const char *key, int def) {
+    const char *v = settings_get(key);
+    return v ? atoi(v) != 0 : def;
+}
+
+static int line_index(const char *list, const char *key) {
+    if (!list) return -1;
+    size_t kl = strlen(key);
+    int idx = 0;
+    for (const char *p = list; *p;) {
+        const char *e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (n == kl && !strncmp(p, key, n)) return idx;
+        idx++;
+        if (!e) break;
+        p = e + 1;
+    }
+    return -1;
+}
+
+int vn_home_catalogs(HomeCat *out, int max) {
+    int n = 0;
+    const char *order = settings_get("home.order"), *hidden = settings_get("home.hidden");
+    for (int a = 0; a < g_naddons && n < max; a++) {
+        Addon *ad = g_addons[a];
+        if (!ad->loaded) continue;
+        for (int c = 0; c < ad->ncats && n < max; c++) {
+            AddonCatalog *cat = &ad->cats[c];
+            if (cat->requires_other_extra || cat->search_required) continue;
+            HomeCat *h = &out[n++];
+            h->a = ad;
+            h->c = cat;
+            snprintf(h->key, sizeof h->key, "%s|%s|%s", ad->manifest_url, cat->type, cat->id);
+            h->visible = line_index(hidden, h->key) < 0;
+        }
+    }
+    /* stable insertion sort by saved position; unknown rows keep their default place at the end */
+    for (int i = 1; i < n; i++) {
+        HomeCat t = out[i];
+        int ti = line_index(order, t.key);
+        int j = i - 1;
+        while (j >= 0) {
+            int pj = line_index(order, out[j].key);
+            int before = ti >= 0 && (pj < 0 || ti < pj);
+            if (!before) break;
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = t;
+    }
+    return n;
+}
+
+void vn_home_save(const HomeCat *cats, int n) {
+    StrBuf o = { 0 }, h = { 0 };
+    for (int i = 0; i < n; i++) {
+        sb_printf(&o, "%s%s", o.s ? "\n" : "", cats[i].key);
+        if (!cats[i].visible) sb_printf(&h, "%s%s", h.s ? "\n" : "", cats[i].key);
+    }
+    settings_set("home.order", o.s ? o.s : "");
+    settings_set("home.hidden", h.s ? h.s : "");
+    sb_free(&o);
+    sb_free(&h);
+    g_addons_version++;   /* Home rebuilds its rows */
+}

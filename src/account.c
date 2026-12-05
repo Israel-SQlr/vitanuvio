@@ -4,6 +4,7 @@
 #include "jobs.h"
 #include "store.h"
 #include "sync.h"
+#include "collections.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -216,6 +217,9 @@ typedef struct {
     int watched_ok;
     ApiProfile *profiles;
     int nprofiles;
+    char *coll_push;        /* local collections to push (NULL = nothing to push) */
+    int coll_pushed;
+    char *coll_remote;      /* pulled collections */
 } SyncJob;
 
 static int same_addons(const ApiAddon *a, int na, const ApiAddon *b, int nb) {
@@ -278,6 +282,9 @@ static void sync_work(void *ud) {
     j->prog_ok = api_pull_progress(s, &j->remote_prog, &j->nremote_prog) == 0;
     j->lib_ok = api_pull_library(s, &j->remote_lib, &j->nremote_lib) == 0;
     j->watched_ok = api_pull_watched(s, &j->watched, &j->nwatched) == 0;
+    /* collections: push local edits (full replace), then pull */
+    if (j->coll_push) j->coll_pushed = api_push_collections(s, j->coll_push) == 0;
+    if (api_pull_collections(s, &j->coll_remote) != 0) { free(j->coll_remote); j->coll_remote = NULL; }
     j->ok = j->prog_ok || j->lib_ok;
     if (!j->ok) snprintf(j->err, sizeof(j->err), "Couldn't reach Nuvio. Will retry");
 }
@@ -352,6 +359,8 @@ static void sync_done(void *ud) {
             for (int i = 0; i < nk; i++) free(keys[i]);
             free(keys);
         }
+        if (j->coll_pushed) coll_mark_pushed(j->coll_push);
+        if (j->coll_remote) coll_replace(j->coll_remote, j->bootstrap == 2);
         if (j->ok) {
             if (j->bootstrap) settings_set("acct.bootstrap", "0");
             g_state = SYNC_OK;
@@ -375,6 +384,8 @@ static void sync_done(void *ud) {
     api_library_free(j->remote_lib, j->nremote_lib);
     api_watched_free(j->watched, j->nwatched);
     api_profiles_free(j->profiles, j->nprofiles);
+    free(j->coll_push);
+    free(j->coll_remote);
     free(j);
 }
 
@@ -442,6 +453,9 @@ void account_sync_now(void) {
         }
         j->nops = nops;
     }
+
+    /* collections: push only local edits; a profile switch adopts the server copy */
+    if (coll_dirty() && j->bootstrap != 2) j->coll_push = coll_dump();
 
     g_running = 1;
     g_state = SYNC_RUNNING;

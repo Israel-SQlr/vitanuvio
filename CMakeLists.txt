@@ -34,7 +34,8 @@ set(VN_SRC
   src/main.c src/shell.c src/registry.c src/images.c src/player.c src/account.c
   src/scr_main.c src/scr_details.c src/scr_streams.c src/scr_player.c
   src/core/common.c src/core/json.c src/core/addon.c src/core/store.c src/core/jobs.c
-  src/core/sync.c src/core/reader.c src/core/audio_boost.c src/core/subs.c)
+  src/core/sync.c src/core/reader.c src/core/audio_boost.c src/core/subs.c src/core/collections.c
+  src/scr_settings.c src/scr_folder.c)
 
 if(ASTRO_DESKTOP)
   find_package(PkgConfig REQUIRED)
@@ -56,7 +57,7 @@ target_include_directories(vitanuvio PRIVATE src src/core)
 target_compile_options(vitanuvio PRIVATE -O2 -Wall -Wno-unused-parameter -Wno-missing-field-initializers -Wno-format-truncation -fsigned-char)
 # setjmp_compat.S must win over newlib's setjmp (old prebuilt libs use a 92-byte jmp_buf)
 target_link_libraries(vitanuvio astro webpdec
-  SceAvPlayer_stub SceHttp_stub SceSsl_stub SceNet_stub SceNetCtl_stub SceLibKernel_stub)   # pthread comes with astro (-pthread)
+  SceAvPlayer_stub SceHttp_stub SceSsl_stub SceNet_stub SceNetCtl_stub SceLibKernel_stub SceAVConfig_stub SceRegistryMgr_stub)   # pthread comes with astro (-pthread)
 vita_create_self(eboot.bin vitanuvio)
 
 set(VPK_FILES
@@ -69,4 +70,4 @@ list(APPEND VPK_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE assets/LICENSE-VitaNuvio.txt
   ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md assets/THIRD_PARTY_NOTICES-VitaNuvio.md
   ${WEBP_DIR}/COPYING assets/LICENSE-libwebp.txt)
-astro_create_vpk(VitaNuvio.vpk VNUV00001 VitaNuvio 01.00 eboot.bin ${VPK_FILES})
+astro_create_vpk(VitaNuvio.vpk VNUV00001 VitaNuvio 01.01 eboot.bin ${VPK_FILES})

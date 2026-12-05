@@ -23,6 +23,10 @@ static int g_aspect = PL_AR_FIT;
 #define MAX_TRACKS 8
 static struct { int stream; char label[48]; } g_tracks[MAX_TRACKS];
 static int g_ntracks, g_track;
+static int g_app_gain __attribute__((unused)) = 100;   /* fallback volume when the system volume can't be set */
+static int g_soft_bright = -1;        /* fallback brightness (software dimming), -1 = unused */
+
+float pl_dim(void) { return g_soft_bright >= 0 ? (100 - g_soft_bright) / 100.f * 0.85f : 0.f; }
 
 void pl_set_aspect(int mode) { g_aspect = AS_CLAMP(mode, 0, PL_AR_COUNT - 1); }
 int pl_aspect(void) { return g_aspect; }
@@ -258,7 +262,7 @@ static void *audio_main(void *arg) {
             samples &= ~63;
             if (!samples) samples = 64;
             if (samples != len || sr != freq || m != mode) { sceAudioOutSetConfig(port, samples, sr, m); len = samples; freq = sr; mode = m; }
-            int n = samples * ch, pct = g_boost;
+            int n = samples * ch, pct = g_boost * g_app_gain / 100;
             if (pct > 100 && n <= (int)(sizeof buf / sizeof buf[0])) {
                 audio_boost_apply((const int16_t *)f.pData, buf, n, pct);
                 sceAudioOutOutput(port, buf);
@@ -426,6 +430,53 @@ int pl_waiting(void) { return g_s && g_s->reader ? reader_is_waiting(g_s->reader
 float pl_buffered(void) { return g_s && g_s->reader ? reader_buffered_frac(g_s->reader) : 0; }
 void pl_set_boost(int pct) { g_boost = pct; }
 
+
+/* ---------------- system volume + brightness */
+#include <psp2/avconfig.h>
+#include <psp2/registrymgr.h>
+
+static int g_bright_orig = -1, g_bright_max = 0, g_bright_pct = -1;
+
+int pl_volume(void) {
+    int v = 0;
+    if (g_app_gain != 100 || sceAVConfigGetSystemVol(&v) < 0) return g_app_gain;
+    return v * 100 / 30;
+}
+
+void pl_set_volume(int pct) {
+    pct = AS_CLAMP(pct, 0, 100);
+    if (g_app_gain == 100 && sceAVConfigSetSystemVol((pct * 30 + 50) / 100) >= 0) return;
+    g_app_gain = pct;   /* the system said no: scale our own output instead */
+}
+
+static void bright_init(void) {
+    if (g_bright_max) return;
+    if (sceAVConfigGetDisplayMaxBrightness(&g_bright_max) < 0 || g_bright_max <= 21) g_bright_max = 65536;
+    int v = -1;
+    if (sceRegMgrGetKeyInt("/CONFIG/DISPLAY", "brightness", &v) >= 0 && v > 0) g_bright_orig = v;
+    int base = g_bright_orig > 0 ? g_bright_orig : g_bright_max;
+    g_bright_pct = AS_CLAMP((base - 21) * 100 / (g_bright_max - 21), 0, 100);
+}
+
+int pl_brightness(void) {
+    if (g_soft_bright >= 0) return g_soft_bright;
+    bright_init();
+    return g_bright_pct;
+}
+
+void pl_set_brightness(int pct) {
+    pct = AS_CLAMP(pct, 5, 100);
+    bright_init();
+    if (g_soft_bright < 0 && sceAVConfigSetDisplayBrightness(21 + (g_bright_max - 21) * pct / 100) >= 0) { g_bright_pct = pct; return; }
+    g_soft_bright = pct;
+}
+
+void pl_restore_brightness(void) {
+    if (g_bright_orig > 0 && g_soft_bright < 0 && g_bright_pct >= 0) sceAVConfigSetDisplayBrightness(g_bright_orig);
+    g_soft_bright = -1;
+    g_bright_max = 0;
+    g_bright_pct = -1;
+}
 #else
 /* ================================================================== desktop stand-in */
 static uint64_t g_t0, g_pos, g_seek_base;
@@ -471,4 +522,10 @@ void pl_seek_ms(uint64_t ms) { g_seek_base = g_pos = ms; g_t0 = now_ms(); }
 int pl_waiting(void) { return 0; }
 float pl_buffered(void) { return g_pos < DUR ? (float)(g_pos + 300000) / (float)DUR : 1.0f; }
 void pl_set_boost(int pct) { g_boost = pct; (void)g_boost; }
+static int g_vol = 60;
+int pl_volume(void) { return g_vol; }
+void pl_set_volume(int pct) { g_vol = AS_CLAMP(pct, 0, 100); }
+int pl_brightness(void) { return g_soft_bright >= 0 ? g_soft_bright : 100; }
+void pl_set_brightness(int pct) { g_soft_bright = AS_CLAMP(pct, 5, 100); }
+void pl_restore_brightness(void) { g_soft_bright = -1; }
 #endif

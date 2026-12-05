@@ -1,5 +1,6 @@
 /* Small, strict-enough JSON DOM parser for add-on responses. */
 #include "json.h"
+#include "common.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -298,4 +299,122 @@ char *json_escape(const char *s) {
     *o++ = '"';
     *o = '\0';
     return out;
+}
+
+/* ------------------------------------------------------------------ building + writing */
+
+JNode *json_new(JType t) { return new_node(t); }
+
+JNode *json_new_str(const char *v) {
+    JNode *n = new_node(J_STR);
+    if (n) n->str = xstrdup(v ? v : "");
+    return n;
+}
+
+static void dump(const JNode *n, StrBuf *b) {
+    switch (n->type) {
+    case J_NULL: sb_append(b, "null"); break;
+    case J_BOOL: sb_append(b, n->b ? "true" : "false"); break;
+    case J_NUM: {
+        char t[64];
+        if (n->num == (double)(long long)n->num && n->num < 9e15 && n->num > -9e15) snprintf(t, sizeof t, "%lld", (long long)n->num);
+        else snprintf(t, sizeof t, "%.17g", n->num);
+        sb_append(b, t);
+        break;
+    }
+    case J_STR: { char *e = json_escape(n->str ? n->str : ""); sb_append(b, e ? e : "\"\""); free(e); break; }
+    case J_ARR:
+    case J_OBJ: {
+        sb_append(b, n->type == J_ARR ? "[" : "{");
+        int first = 1;
+        for (const JNode *c = n->child; c; c = c->next) {
+            if (!first) sb_append(b, ",");
+            first = 0;
+            if (n->type == J_OBJ) {
+                char *k = json_escape(c->key ? c->key : "");
+                sb_append(b, k ? k : "\"\"");
+                free(k);
+                sb_append(b, ":");
+            }
+            dump(c, b);
+        }
+        sb_append(b, n->type == J_ARR ? "]" : "}");
+        break;
+    }
+    }
+}
+
+char *json_dump(const JNode *n) {
+    if (!n) return xstrdup("null");
+    StrBuf b = { 0 };
+    dump(n, &b);
+    return b.s ? b.s : xstrdup("");
+}
+
+JNode *json_set_node(JNode *obj, const char *key, JNode *val) {
+    if (!obj || obj->type != J_OBJ || !val) { json_free(val); return NULL; }
+    free(val->key);
+    val->key = xstrdup(key);
+    JNode **pp = &obj->child;
+    while (*pp) {
+        if ((*pp)->key && !strcmp((*pp)->key, key)) {
+            val->next = (*pp)->next;
+            (*pp)->next = NULL;
+            json_free(*pp);
+            *pp = val;
+            return val;
+        }
+        pp = &(*pp)->next;
+    }
+    *pp = val;
+    obj->len++;
+    return val;
+}
+
+void json_set_str(JNode *obj, const char *key, const char *val) { json_set_node(obj, key, json_new_str(val)); }
+
+void json_set_bool(JNode *obj, const char *key, int val) {
+    JNode *n = new_node(J_BOOL);
+    if (n) n->b = val ? 1 : 0;
+    json_set_node(obj, key, n);
+}
+
+void json_append(JNode *arr, JNode *val) {
+    if (!arr || arr->type != J_ARR || !val) { json_free(val); return; }
+    JNode **pp = &arr->child;
+    while (*pp) pp = &(*pp)->next;
+    *pp = val;
+    arr->len++;
+}
+
+JNode *json_at(const JNode *arr, int i) {
+    if (!arr || (arr->type != J_ARR && arr->type != J_OBJ) || i < 0) return NULL;
+    JNode *c = arr->child;
+    while (c && i--) c = c->next;
+    return c;
+}
+
+static JNode *unlink_at(JNode *arr, int i) {
+    if (!arr || i < 0) return NULL;
+    JNode **pp = &arr->child;
+    while (*pp && i--) pp = &(*pp)->next;
+    JNode *n = *pp;
+    if (!n) return NULL;
+    *pp = n->next;
+    n->next = NULL;
+    arr->len--;
+    return n;
+}
+
+void json_remove_at(JNode *arr, int i) { json_free(unlink_at(arr, i)); }
+
+void json_move(JNode *arr, int from, int to) {
+    if (!arr || from == to || to < 0 || to >= arr->len) return;
+    JNode *n = unlink_at(arr, from);
+    if (!n) return;
+    JNode **pp = &arr->child;
+    while (*pp && to--) pp = &(*pp)->next;
+    n->next = *pp;
+    *pp = n;
+    arr->len++;
 }

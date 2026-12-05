@@ -38,4 +38,15 @@ const char *pl_audio_label(int i);   /* "English · 6 ch" */
 int pl_audio_current(void);
 void pl_audio_select(int i);
 
+/* System volume and screen brightness (right stick in the player), 0..100.
+ * Brightness is restored to the system setting by pl_restore_brightness(). If the
+ * system refuses, volume falls back to the player's own gain and brightness to a
+ * dimming layer (pl_dim() says how much to darken the picture). */
+int pl_volume(void);
+void pl_set_volume(int pct);
+int pl_brightness(void);
+void pl_set_brightness(int pct);
+void pl_restore_brightness(void);
+float pl_dim(void);
+
 #endif

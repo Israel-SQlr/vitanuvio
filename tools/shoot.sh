@@ -11,20 +11,44 @@ python3 "$ROOT/tools/fake_addon.py" 8765 & FAKE=$!
 trap 'kill $FAKE 2>/dev/null' EXIT
 printf '%s\n' https://v3-cinemeta.strem.io/manifest.json http://127.0.0.1:8765/alpha/manifest.json \
   http://127.0.0.1:8765/beta/manifest.json https://opensubtitles-v3.strem.io/manifest.json > "$RUN/vn-data/addons.txt"
+# a sample Nuvio collection, pinned to the top of Home
+cat > "$RUN/vn-data/collections.json" <<'JSON'
+{"dirty":false,"collections":[{"id":"sample-1","title":"Weekend Picks","pinToTop":true,"viewMode":"TABBED_GRID","showAllTab":true,"folders":[
+ {"id":"f1","title":"Popular Movies","coverImageUrl":"https://images.metahub.space/background/medium/tt1375666/img","tileShape":"LANDSCAPE","hideTitle":false,"catalogSources":[{"addonId":"com.linvo.cinemeta","type":"movie","catalogId":"top"}]},
+ {"id":"f2","title":"Top Rated Series","coverImageUrl":"https://images.metahub.space/background/medium/tt0903747/img","tileShape":"LANDSCAPE","hideTitle":false,"catalogSources":[{"addonId":"com.linvo.cinemeta","type":"series","catalogId":"imdbRating"}]},
+ {"id":"f3","title":"Movie Night","coverImageUrl":"https://images.metahub.space/background/medium/tt0111161/img","tileShape":"LANDSCAPE","hideTitle":false,"catalogSources":[{"addonId":"com.linvo.cinemeta","type":"movie","catalogId":"imdbRating"},{"addonId":"com.linvo.cinemeta","type":"movie","catalogId":"top"}]}]}]}
+JSON
+# the About page's download count, as the app would have cached it (GitHub rate-limits anonymous calls)
+DL=$(gh api "repos/Israel-SQlr/vitanuvio/releases?per_page=100" --jq '[.[].assets[].download_count] | add // 0' 2>/dev/null || echo 0)
+TAG=$(gh api "repos/Israel-SQlr/vitanuvio/releases?per_page=1" --jq '.[0].tag_name' 2>/dev/null || echo "")
+printf '{"about.downloads":"%s","about.latest":"%s"}\n' "$DL" "$TAG" > "$RUN/vn-data/settings.json"
 shot() {   # name, env...
   name="$1"; shift
-  ( cd "$RUN" && env ASTRO_SHOT=1 ASTRO_ASSETS="$ASSETS" "$@" perl -e 'alarm 90; exec @ARGV' "$BIN" ) | sed "s/^/[$name] /"
+  ( cd "$RUN" && env ASTRO_SHOT=1 ASTRO_ASSETS="$ASSETS" VN_ICON="$ROOT/sce_sys/icon0.png" "$@" perl -e 'alarm 90; exec @ARGV' "$BIN" ) | sed "s/^/[$name] /"
 }
-# home, then save four titles to My List, then open the focused movie
-shot home VN_SHOTS="700:../01_home.png 1100:../02_details_movie.png" \
-  VN_KEYS="702:square 704:right 706:square 708:right 710:square 712:right 714:square 716:left 718:left 720:left 800:confirm"
-# a series: details, then the episode shelf
-shot series VN_SHOTS="900:../03_home_series_row.png 1250:../04_details_series.png 1400:../05_details_episodes.png 1600:../06_streams.png" \
-  VN_KEYS="700:down 760:down 830:right 900:confirm 1260:down 1290:right 1300:right 1450:confirm"
-shot search VN_TAB=1 VN_TEXT="star wars" VN_SHOTS="60:../07_search_empty.png 700:../08_search_results.png" VN_KEYS="100:confirm 400:down"
-shot mylist VN_TAB=2 VN_SHOTS="400:../09_my_list.png" VN_KEYS="100:right"
-shot addons VN_TAB=3 VN_SHOTS="300:../10_addons.png 400:../11_addon_options.png" VN_KEYS="320:down 330:confirm"
-shot account VN_TAB=4 VN_SHOTS="200:../12_account.png"
+# Home: the pinned collection, then the catalog rows; save four titles to My List; open one
+shot home VN_SHOTS="700:../01_home.png 760:../02_home_rows.png 1100:../03_details_movie.png" \
+  VN_KEYS="710:down 770:square 774:right 778:square 782:right 786:square 790:right 794:square 800:confirm"
+shot folder VN_SHOTS="1000:../04_collection_folder.png" VN_KEYS="700:confirm"
+# a series (rows: collection, My List, Popular movies, Popular series)
+shot series VN_SHOTS="1250:../05_details_series.png 1400:../06_details_episodes.png 1600:../07_streams.png" \
+  VN_KEYS="700:down 730:down 760:down 830:right 900:confirm 1260:down 1290:right 1300:right 1450:confirm"
+# Search tab: Discover, the genre picker, a filtered catalog, then the grid
+shot discover VN_TAB=1 VN_SHOTS="700:../08_discover.png 760:../09_discover_genre.png 1100:../10_discover_filtered.png 1160:../11_discover_grid.png" \
+  VN_KEYS="710:down 720:right 730:right 740:confirm 770:down 780:down 790:down 800:confirm 1110:down"
+shot search VN_TAB=1 VN_TEXT="star wars" VN_SHOTS="700:../12_search_results.png" VN_KEYS="100:confirm 400:down"
+shot mylist VN_TAB=2 VN_SHOTS="400:../13_my_list.png"
+# Settings and its pages
+shot settings VN_TAB=3 VN_SHOTS="200:../14_settings.png"
+shot account VN_TAB=3 VN_SHOTS="300:../15_settings_account.png" VN_KEYS="210:confirm"
+shot addons VN_TAB=3 VN_SHOTS="300:../16_settings_addons.png" VN_KEYS="210:down 220:confirm"
+shot colls VN_TAB=3 VN_SHOTS="300:../17_settings_collections.png 420:../18_settings_collection.png 600:../19_settings_folder.png" \
+  VN_KEYS="210:down 215:down 220:confirm 310:down 320:confirm 430:down 435:down 440:down 445:down 450:confirm"
+shot home_rows VN_TAB=3 VN_SHOTS="400:../20_settings_home.png" VN_KEYS="210:down 215:down 220:down 225:confirm"
+shot player_set VN_TAB=3 VN_SHOTS="300:../21_settings_player.png" VN_KEYS="210:down 215:down 220:down 225:down 230:confirm"
+shot look VN_TAB=3 VN_SHOTS="300:../22_settings_appearance.png" VN_KEYS="210:down 215:down 220:down 225:down 230:down 235:confirm"
+shot about VN_TAB=3 VN_SHOTS="700:../23_settings_about.png" VN_KEYS="210:down 215:down 220:down 225:down 230:down 235:down 240:confirm"
+# Player: controls, then the right stick (volume, brightness)
 shot player VN_DEMO_PLAYER=1 VN_PLAYER_AT=1500 VN_PLAYER_PAUSED=1 \
-  VN_SHOTS="200:../13_player.png 300:../14_player_boost.png 600:../15_player_subtitles.png 900:../16_player_with_subs.png 1100:../17_player_episodes.png 1200:../18_player_audio.png 1300:../19_player_source.png 1400:../20_player_aspect.png 1500:../21_player_fill.png" \
-  VN_KEYS="220:triangle 230:right 231:right 232:right 233:right 234:right 310:back 330:down 340:confirm 610:down 620:down 630:confirm 910:left 930:confirm 1110:back 1120:right 1125:right 1140:confirm 1210:back 1220:right 1230:confirm 1310:back 1320:right 1330:confirm 1410:down 1420:confirm"
+  VN_SHOTS="200:../24_player.png 260:../25_player_volume.png 360:../26_player_brightness.png" \
+  VN_KEYS="210:rup 220:rup 230:rup 240:rup 300:rleft 310:rleft 320:rleft 330:rleft 340:rleft"

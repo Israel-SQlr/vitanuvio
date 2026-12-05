@@ -436,3 +436,30 @@ void api_watched_free(ApiWatched *w, int n) {
     for (int i = 0; i < n; i++) { free(w[i].content_id); free(w[i].content_type); }
     free(w);
 }
+
+/* ------------------------------------------------------------------ collections */
+
+int api_pull_collections(Session *s, char **json_out) {
+    *json_out = NULL;
+    char *body = str_printf("{\"p_profile_id\":%d}", s->profile > 0 ? s->profile : 1);
+    JNode *r = rpc_json(s, "sync_pull_collections", body, NULL);
+    free(body);
+    if (!r) return -1;
+    JNode *row = r->type == J_ARR ? r->child : r->type == J_OBJ ? r : NULL;
+    JNode *c = row ? json_get(row, "collections_json") : NULL;
+    if (c && c->type == J_STR && c->str) {   /* some servers return the blob as a string */
+        JNode *p = json_parse(c->str, strlen(c->str));
+        *json_out = p && p->type == J_ARR ? json_dump(p) : xstrdup("[]");
+        json_free(p);
+    } else *json_out = c && c->type == J_ARR ? json_dump(c) : xstrdup("[]");
+    json_free(r);
+    return *json_out ? 0 : -1;
+}
+
+int api_push_collections(Session *s, const char *json_array) {
+    char *body = str_printf("{\"p_profile_id\":%d,\"p_collections_json\":%s}", s->profile > 0 ? s->profile : 1,
+                            json_array && *json_array ? json_array : "[]");
+    int r = rpc_void(s, "sync_push_collections", body);
+    free(body);
+    return r;
+}

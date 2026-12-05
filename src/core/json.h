@@ -28,4 +28,16 @@ JNode *json_arr(const JNode *obj, const char *key);   /* NULL if missing or not 
 /* Escape a string for writing JSON (adds surrounding quotes). Caller frees. */
 char *json_escape(const char *s);
 
+/* ---- building and editing trees (for blobs that are written back whole) ---- */
+JNode *json_new(JType t);
+JNode *json_new_str(const char *s);
+char *json_dump(const JNode *n);                       /* compact JSON text; caller frees */
+void json_set_str(JNode *obj, const char *key, const char *val);  /* add or replace */
+void json_set_bool(JNode *obj, const char *key, int val);
+JNode *json_set_node(JNode *obj, const char *key, JNode *val);  /* takes ownership, returns val */
+void json_append(JNode *arr, JNode *val);              /* takes ownership */
+JNode *json_at(const JNode *arr, int i);
+void json_remove_at(JNode *arr, int i);                /* frees the element */
+void json_move(JNode *arr, int from, int to);
+
 #endif

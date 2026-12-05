@@ -32,9 +32,13 @@
 - **Stremio add-ons:** install any add-on by its `manifest.json` or `stremio://` link. Catalogs,
   details, streams and subtitles all come from your add-ons. Cinemeta is installed by default.
 - **Nuvio account sync:** sign in with your Nuvio account to sync watch progress, My List,
-  watched history and add-ons with Nuvio on your other devices. Profiles are supported.
-- **Home:** the focused title's artwork fills the screen behind its synopsis, with rows for
-  Continue Watching, My List and every catalog.
+  watched history, collections and add-ons with Nuvio on your other devices. Profiles are supported.
+- **Home:** the focused title's artwork fills the screen behind its synopsis, with rows for your
+  collections, Continue Watching, My List and every catalog, in the order you choose.
+- **Discover:** under Search, browse any catalog by type, catalog and genre in an endless poster
+  grid, just like the Nuvio app. Or search every add-on at once.
+- **Collections:** Nuvio collections appear as rows of folders on Home. Create, rename, pin and
+  delete collections and folders, and pick which catalogs each folder mixes, right on the Vita.
 - **Details:** synopsis, facts and cast, Play or Resume, a season picker and an episode shelf with
   progress and watched marks.
 - **Smart stream picker:** streams are grouped by add-on, and every stream gets a badge:
@@ -43,29 +47,34 @@
   <img src="https://img.shields.io/badge/-Won't%20play-cf222e?style=flat-square" alt="Won't play">.
   The ones most likely to play on the Vita are listed first.
 - **Player:**
-  - Seek bar and quick ±10 s / +30 s jumps, plus double-tap seeking on the touch screen.
+  - Seek bar, skip buttons and double-tap seeking, with the skip interval of your choice.
+  - **Right stick:** up / down for volume, left / right for screen brightness (restored when you
+    leave the player).
   - Audio boost up to 300% for the Vita's small speakers.
-  - Subtitles from subtitle add-ons, with your language remembered.
+  - Subtitles from subtitle add-ons, with your language and size remembered.
   - Audio track selection for videos with more than one audio track.
   - Source switching that keeps your place, and an episode picker.
   - Picture size: Fit, Fill, Stretch, 16:9 or 4:3.
 - **Next episode:** an "Up next" card near the end, then auto-play of the next episode from the
-  same add-on.
-- **Search, My List, Add-ons and Account** tabs, with the system keyboard for typing.
+  same add-on (can be turned off).
+- **Settings:** account, add-ons, collections, Home rows, player defaults, appearance (theme,
+  accent colour, clock) and an About page with the version and download count.
 - **Full touch and button support:** every action works with either, and tapping a button hint
-  presses that button.
+  presses that button. The battery percentage is always in the top bar.
 
 ## Screenshots
 
 | | |
 |---|---|
-| ![Details](docs/screenshots/02_details_movie.png) | ![Series](docs/screenshots/04_details_series.png) |
-| ![Episodes](docs/screenshots/05_details_episodes.png) | ![Streams grouped by add-on](docs/screenshots/06_streams.png) |
-| ![Player](docs/screenshots/13_player.png) | ![Subtitles](docs/screenshots/16_player_with_subs.png) |
-| ![Subtitle picker](docs/screenshots/15_player_subtitles.png) | ![Episode picker](docs/screenshots/17_player_episodes.png) |
-| ![Source picker](docs/screenshots/19_player_source.png) | ![Audio boost](docs/screenshots/14_player_boost.png) |
-| ![Search](docs/screenshots/08_search_results.png) | ![My List](docs/screenshots/09_my_list.png) |
-| ![Add-ons](docs/screenshots/10_addons.png) | ![Account](docs/screenshots/12_account.png) |
+| ![Home rows](docs/screenshots/02_home_rows.png) | ![Collection folder](docs/screenshots/04_collection_folder.png) |
+| ![Discover](docs/screenshots/08_discover.png) | ![Genre picker](docs/screenshots/09_discover_genre.png) |
+| ![Details](docs/screenshots/03_details_movie.png) | ![Series](docs/screenshots/05_details_series.png) |
+| ![Episodes](docs/screenshots/06_details_episodes.png) | ![Streams grouped by add-on](docs/screenshots/07_streams.png) |
+| ![Player](docs/screenshots/24_player.png) | ![Volume on the right stick](docs/screenshots/25_player_volume.png) |
+| ![Search](docs/screenshots/12_search_results.png) | ![My List](docs/screenshots/13_my_list.png) |
+| ![Settings](docs/screenshots/14_settings.png) | ![Collections](docs/screenshots/17_settings_collections.png) |
+| ![Folder editor](docs/screenshots/19_settings_folder.png) | ![Home screen rows](docs/screenshots/20_settings_home.png) |
+| ![Player settings](docs/screenshots/21_settings_player.png) | ![About](docs/screenshots/23_settings_about.png) |
 
 <sub>Screenshots are rendered by the app itself at the Vita's 960 × 544 resolution. The stream
 add-ons shown are local test fixtures.</sub>
@@ -81,8 +90,9 @@ You need a PS Vita or PS TV running homebrew-enabled firmware (HENkaku / Ensō) 
    HENkaku settings.
 4. Launch **VitaNuvio** from the LiveArea.
 
-**Updating:** install the new VPK over the old one. Your add-ons, sign-in, My List and history are
-kept in `ux0:data/NuvioVita`.
+**Updating:** install the new VPK over the old one. Your add-ons, sign-in, My List, collections,
+settings and history are kept in `ux0:data/NuvioVita`. Settings › About tells you when a newer
+release is out.
 
 ### What plays on a Vita
 
@@ -107,9 +117,10 @@ files that aren't UTF-8.
 |---|---|---|
 | ✕ | Open / select | Show controls, press the focused control |
 | ○ | Back | Hide controls, then exit |
+| Right stick | | Up / down: volume · left / right: brightness |
 | □ | Add to / remove from My List | Play / pause |
 | △ | Options | Audio boost (or play the next episode near the end) |
-| L / R | Switch tabs, add-ons or seasons | Back 10 s / forward 30 s |
+| L / R | Switch tabs, add-ons or seasons | Skip back / forward (10 s by default) |
 | D-pad / stick | Move | Move between seek bar, controls and options |
 | Touch | Tap, swipe, drag to scroll | Tap to show or hide, double-tap a side to seek |
 

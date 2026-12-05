@@ -74,6 +74,10 @@ int api_pull_watched(Session *s, ApiWatched **out, int *count);
 void api_watched_free(ApiWatched *w, int n);
 
 /* Exposed for tests */
+/* Collections: the profile's whole collections array as JSON text ("[]" when none). */
+int api_pull_collections(Session *s, char **json_out);
+int api_push_collections(Session *s, const char *json_array);   /* full replace */
+
 char *api_error_message(const char *body, int status);
 
 #endif

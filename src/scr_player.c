@@ -65,6 +65,14 @@ typedef struct {
     int meta_state;          /* 0 loading, 1 ready, -1 failed / not a series */
     int season;              /* season shown in the panel */
     int wait_manifests;      /* opened before the add-ons finished loading */
+    int skip_ms;             /* skip interval from Settings › Player */
+    int autoplay;
+    AsType sub_type;
+    /* right stick: volume (up / down) and brightness (left / right) */
+    float stick_t;
+    int hud;                 /* 1 volume, 2 brightness */
+    float hud_t;
+    int touched_bright;
 } Player;
 
 /* ------------------------------------------------------------------ progress + navigation */
@@ -627,9 +635,9 @@ static void press(Player *p, int b) {
     p->idle = 0;
     switch (b) {
     case B_BOOST: p->zone = p->zone == Z_BOOST ? Z_BUTTONS : Z_BOOST; break;
-    case B_BACK10: seek_by(p, -10000); break;
+    case B_BACK10: seek_by(p, -p->skip_ms); break;
     case B_PLAY: toggle_pause(p); break;
-    case B_FWD10: seek_by(p, 10000); break;
+    case B_FWD10: seek_by(p, p->skip_ms); break;
     case B_NEXT: if (p->ctx.nq > 0) { save_progress(p, 0); account_changed(); play_next(p); } break;
     }
 }
@@ -694,13 +702,36 @@ static void draw_subtitle(Player *p, bool chrome_up) {
     snprintf(buf, sizeof buf, "%s", c->text);
     for (char *q = buf; *q; q++) if (*q == '\n') *q = ' ';
     const float mw = AS_U(92);
-    float lw = ceilf(as_txt_w(AS_T_HEADING, buf));
+    float lw = ceilf(as_txt_w(p->sub_type, buf));
     float w = AS_MIN(lw, mw);
-    float h = as_txt_wrap(AS_T_HEADING, buf, 0, 0, mw, as_hexa(0, 0), AS_AL_CENTER, 3);
+    float h = as_txt_wrap(p->sub_type, buf, 0, 0, mw, as_hexa(0, 0), AS_AL_CENTER, 3);
     float bottom = chrome_up ? AS_U(33) : AS_SCREEN_H - AS_U(3);
     AsRect box = as_rect(roundf(AS_SCREEN_W * 0.5f - w * 0.5f - AS_U(2)), roundf(bottom - h - AS_U(1)), w + AS_U(4), h + AS_U(2));
     as_fill(box, AS_R_SM, as_hexa(0x000000, 0.6f));
-    as_txt_wrap(AS_T_HEADING, buf, AS_SCREEN_W * 0.5f - mw * 0.5f, box.y + AS_U(1), mw, as_hex(0xFFFFFF), AS_AL_CENTER, 3);
+    as_txt_wrap(p->sub_type, buf, AS_SCREEN_W * 0.5f - mw * 0.5f, box.y + AS_U(1), mw, as_hex(0xFFFFFF), AS_AL_CENTER, 3);
+}
+
+static void draw_hud(Player *p) {
+    float k = as_spring(as_id("vn.pl.hud"), p->hud_t > 0 ? 1.f : 0.f, AS_SPRING_SOFT);
+    if (k < 0.01f || !p->hud) return;
+    bool vol = p->hud == 1;
+    int v = vol ? pl_volume() : pl_brightness();
+    as_alpha_push(k);
+    /* a tall pill: brightness on the left edge, volume on the right, like phone players */
+    float w = AS_U(8), h = AS_U(22);
+    float x = vol ? AS_SCREEN_W - AS_MARGIN - w : AS_MARGIN;
+    AsRect r = as_rect(x, AS_U(12), w, h);   /* above the seek bar, clear of the controls */
+    as_fill(r, w * 0.5f, as_hexa(0x000000, 0.65f));
+    AsRect track = as_rect(r.x + w * 0.5f - 3, r.y + AS_U(3), 6, h - AS_U(9));
+    as_fill(track, 3, as_hexa(0xFFFFFF, 0.25f));
+    float fh = roundf(track.h * v / 100.f);
+    as_fill(as_rect(track.x, as_bottom(track) - fh, track.w, fh), 3, TH->accent);
+    if (vol) as_icon_volume(as_cx(r), as_bottom(r) - AS_U(3), AS_U(3), as_hex(0xFFFFFF));
+    else as_icon_sun(as_cx(r), as_bottom(r) - AS_U(3), AS_U(3), as_hex(0xFFFFFF));
+    char t[8];
+    snprintf(t, sizeof t, "%d", v);
+    as_txt(AS_T_TINY, t, as_cx(r), r.y - AS_U(3), as_hex(0xFFFFFF), AS_AL_CENTER);
+    as_alpha_pop();
 }
 
 static void center_status(const char *title, const char *line, bool spin) {
@@ -734,7 +765,8 @@ static void player_frame(VnScreen *s) {
         p->ended_handled = 1;
         save_progress(p, 1);
         account_changed();
-        if (can_next) p->countdown = COUNTDOWN_S;
+        if (can_next && p->autoplay) p->countdown = COUNTDOWN_S;
+        else if (can_next) { vn_pop(); as_theme_set(saved, as_theme_accent()); return; }
         else { vn_pop(); as_theme_set(saved, as_theme_accent()); return; }
     }
     bool upnext = can_next && !p->upnext_dismissed && st == PL_PLAYING && dur > 120000 && pos + UPNEXT_LEAD_MS > dur;
@@ -765,8 +797,8 @@ static void player_frame(VnScreen *s) {
         bool was = p->chrome;
         p->idle = any ? 0 : p->idle + dt;
         if (as_pressed(AS_SQUARE)) toggle_pause(p);
-        if (as_nav(AS_L)) seek_by(p, -10000);
-        if (as_nav(AS_R)) seek_by(p, 30000);
+        if (as_nav(AS_L)) seek_by(p, -p->skip_ms);
+        if (as_nav(AS_R)) seek_by(p, p->skip_ms);
         if (upnext && as_pressed(AS_TRIANGLE)) { save_progress(p, 0); account_changed(); play_next(p); as_theme_set(saved, as_theme_accent()); return; }
         if (!was && any) {
             as_input_consume();     /* the waking press only wakes */
@@ -783,8 +815,8 @@ static void player_frame(VnScreen *s) {
             if (as_nav(AS_RIGHT) || as_nav(AS_UP)) set_boost(p, p->boost + BOOST_STEP);
             if (as_pressed(AS_CONFIRM)) p->zone = Z_BUTTONS;
         } else if (p->zone == Z_SEEK) {
-            if (as_nav(AS_LEFT)) seek_by(p, -10000);
-            if (as_nav(AS_RIGHT)) seek_by(p, 10000);
+            if (as_nav(AS_LEFT)) seek_by(p, -p->skip_ms);
+            if (as_nav(AS_RIGHT)) seek_by(p, p->skip_ms);
             if (as_nav(AS_DOWN)) p->zone = Z_BUTTONS;
             if (as_pressed(AS_CONFIRM)) toggle_pause(p);
         } else if (p->zone == Z_OPTIONS) {
@@ -804,18 +836,37 @@ static void player_frame(VnScreen *s) {
     }
     if (p->panel != P_NONE) { p->chrome = true; p->idle = 0; }
 
+    /* ---------------- right stick: volume and brightness */
+    {
+        const AsInput *in = as_in();
+        float ax = fabsf(in->rx) > 0.55f ? in->rx : 0.f, ay = fabsf(in->ry) > 0.55f ? in->ry : 0.f;
+        if (ax || ay) {
+            p->stick_t -= dt;
+            if (p->stick_t <= 0) {
+                p->stick_t = 0.09f;
+                if (fabsf(ay) >= fabsf(ax)) { pl_set_volume(pl_volume() + (ay < 0 ? 4 : -4)); p->hud = 1; }
+                else { pl_set_brightness(pl_brightness() + (ax > 0 ? 5 : -5)); p->hud = 2; p->touched_bright = 1; }
+                p->hud_t = 1.2f;
+            }
+        } else p->stick_t = 0;
+        if (p->hud_t > 0) p->hud_t -= dt;
+    }
+
     /* ---------------- picture */
     as_clear(as_hex(0x000000));
     if (pl_has_frame()) pl_draw(as_screen());
+    if (pl_dim() > 0.01f) as_fill(as_screen(), 0, as_hexa(0x000000, pl_dim()));
     AsRect scr = as_screen();
     if (as_touch_block(as_id("vn.pl.frame"), scr) == AS_G_TAP && st == PL_PLAYING) {
         float tx = as_in()->front.x, now = as_time();
         int side = tx < AS_SCREEN_W / 3.f ? -1 : tx > AS_SCREEN_W * 2.f / 3.f ? 1 : 0;
         if (p->panel != P_NONE) p->panel = P_NONE;
         else if (side && side == p->last_tap_side && now - p->last_tap_t < 0.35f) {
-            seek_by(p, side * 10000);
+            seek_by(p, side * p->skip_ms);
             p->last_tap_t = 0;
-            as_toast_show(AS_TOAST_INFO, side < 0 ? "Back 10 seconds" : "Forward 10 seconds");
+            char t[48];
+            snprintf(t, sizeof t, side < 0 ? "Back %d seconds" : "Forward %d seconds", p->skip_ms / 1000);
+            as_toast_show(AS_TOAST_INFO, t);
         } else {
             p->last_tap_t = now;
             p->last_tap_side = side;
@@ -879,8 +930,10 @@ static void player_frame(VnScreen *s) {
                     press(p, i);
                 }
             }
-            as_txt(AS_T_TINY, "10", B[B_BACK10].x, cy + AS_U(3) + AS_HALF, TH->text3, AS_AL_CENTER);
-            as_txt(AS_T_TINY, "10", B[B_FWD10].x, cy + AS_U(3) + AS_HALF, TH->text3, AS_AL_CENTER);
+            char sk[8];
+            snprintf(sk, sizeof sk, "%d", p->skip_ms / 1000);
+            as_txt(AS_T_TINY, sk, B[B_BACK10].x, cy + AS_U(3) + AS_HALF, TH->text3, AS_AL_CENTER);
+            as_txt(AS_T_TINY, sk, B[B_FWD10].x, cy + AS_U(3) + AS_HALF, TH->text3, AS_AL_CENTER);
             if (p->boost > 100) {
                 char bl[16];
                 snprintf(bl, sizeof(bl), "%d%%", p->boost);
@@ -931,6 +984,8 @@ static void player_frame(VnScreen *s) {
         as_alpha_pop();
     }
 
+    draw_hud(p);
+
     /* side panel (also reachable from the error screen: Source) */
     draw_panel(p, true);
 
@@ -971,6 +1026,7 @@ static void player_frame(VnScreen *s) {
 
 static void player_destroy(VnScreen *s) {
     Player *p = (Player *)s;
+    pl_restore_brightness();   /* back to the system setting */
     if (pl_state() == PL_PLAYING && !p->ended_handled) save_progress(p, 0);
     pl_close();
     playctx_clear(&p->ctx);
@@ -1005,6 +1061,12 @@ VnScreen *scr_player_create(const StreamList *list, int index, const PlayCtx *ct
     pl_set_boost(p->boost);
     const char *a = settings_get("player.aspect");
     pl_set_aspect(a ? atoi(a) : PL_AR_FIT);
+    const char *sk = settings_get("player.skip");
+    p->skip_ms = AS_CLAMP(sk ? atoi(sk) : 10, 5, 60) * 1000;
+    p->autoplay = vn_setting_on("player.autoplay", 1);
+    const char *sz = settings_get("player.subsize");
+    int zi = sz ? AS_CLAMP(atoi(sz), 0, 2) : 1;
+    p->sub_type = zi == 0 ? AS_T_BODY : zi == 2 ? AS_T_TITLE : AS_T_HEADING;
     uint64_t resume = 0;
     const Progress *pr = ctx->video_id ? progress_get(ctx->video_id) : NULL;
     if (pr && pr->duration_ms && pr->position_ms > 30000 && pr->position_ms < pr->duration_ms * 95 / 100) resume = pr->position_ms - 3000;

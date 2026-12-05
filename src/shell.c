@@ -2,8 +2,12 @@
 #include "vn.h"
 
 #include <SDL.h>
+#ifdef __vita__
+#include <psp2/apputil.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 /* ------------------------------------------------------------------ screen stack */
 
@@ -215,5 +219,111 @@ void vn_text_pump(void) {
     as_txt_mid(AS_T_BODY, shown_txt[0] ? shown_txt : " ", as_inset_xy(field, 16, 0), TH->text, AS_AL_LEFT);
     as_txt(AS_T_META, "Type, then Enter to confirm or Esc to cancel", card.x + 24, card.y + 124, TH->text3, AS_AL_LEFT);
     as_input_consume();
+#endif
+}
+
+/* ------------------------------------------------------------------ lists + pickers */
+
+int vn_list(AsId id, AsRect area, const AsRowSpec *rows, int n, AsList *l, bool input, int *cycle) {
+    if (cycle) *cycle = 0;
+    if (l->count != n) as_list_set(l, n, AS_CLAMP(l->index, 0, n ? n - 1 : 0));
+    bool detail = false;
+    for (int i = 0; i < n; i++) if (rows[i].detail) detail = true;
+    const float rh = (detail ? AS_H_ROW_DETAIL : AS_H_ROW) + AS_HALF;
+    float vis = area.h / rh;
+    int chosen = -1;
+    if (input && n) {
+        int old = l->index;
+        as_list_nav(l, false, vis);
+        /* skip disabled rows in the direction of travel */
+        int dir = l->index > old ? 1 : -1;
+        for (int k = 0; k < n && rows[l->index].disabled; k++) {
+            int ni = l->index + dir;
+            if (ni < 0 || ni >= n) { l->index = old; break; }
+            l->index = ni;
+        }
+        if (as_pressed(AS_CONFIRM) && !rows[l->index].disabled) chosen = l->index;
+        if (cycle) { if (as_nav(AS_LEFT)) *cycle = -1; if (as_nav(AS_RIGHT)) *cycle = 1; }
+    }
+    float maxs = AS_MAX(0.f, n - vis);
+    l->scroll_target = AS_CLAMP(l->scroll_target, 0, maxs);
+    float pos = as_touch_scroll(as_idx(id, 0x51), area, false, &l->scroll_target, rh, maxs);
+    as_clip_push(as_rect(area.x - AS_U(2), area.y - AS_HALF, area.w + AS_U(4), area.h + AS_HALF));
+    for (int i = 0; i < n; i++) {
+        float y = roundf(area.y + (i - pos) * rh);
+        if (y > as_bottom(area) || y + rh < area.y) continue;
+        AsGesture g = as_row(as_idx(id, i), as_rect(area.x, y, area.w, rh - AS_HALF), &rows[i], input && i == l->index);
+        if (g == AS_G_TAP && !rows[i].disabled) {
+            if (i == l->index || !input) chosen = i;
+            else as_list_focus(l, i, vis);
+            l->index = i;
+        }
+    }
+    as_clip_pop();
+    if (n > vis) as_scrollbar(area, pos, vis, (float)n);
+    return chosen;
+}
+
+void vn_choice_free(VnChoice *c) {
+    for (int i = 0; i < c->n; i++) free(c->opts[i]);
+    free(c->opts);
+    c->opts = NULL;
+    c->n = 0;
+}
+
+void vn_choice_open(VnChoice *c, const char *title, const char *const *opts, int n, int selected, int tag) {
+    vn_choice_free(c);
+    snprintf(c->title, sizeof c->title, "%s", title ? title : "");
+    c->opts = calloc((size_t)(n ? n : 1), sizeof(char *));
+    for (int i = 0; c->opts && i < n; i++) c->opts[c->n++] = xstrdup(opts[i]);
+    as_list_set(&c->l, c->n, AS_CLAMP(selected, 0, c->n ? c->n - 1 : 0));
+    c->l.scroll_target = AS_MAX(0.f, c->l.index - 3.f);
+    c->tag = tag;
+    c->open = 1;
+    as_input_consume();
+}
+
+int vn_choice_frame(VnChoice *c) {
+    float open = as_spring(as_id("vn.choice"), c->open ? 1.f : 0.f, AS_SPRING_GLIDE);
+    if (open < 0.01f) return -1;
+    int chosen = -1;
+    bool input = c->open != 0;
+    if (input && (as_pressed(AS_BACK) || as_pressed(AS_TRIANGLE))) { c->open = 0; input = false; as_input_consume(); }
+    as_scrim(open * 0.75f);
+    as_alpha_push(open);
+    int vis_rows = AS_MIN(c->n, 6);
+    float h = AS_U(4) * 2 + as_txt_h(AS_T_TITLE) + AS_U(2) + vis_rows * (AS_H_ROW + AS_HALF);
+    AsRect box = as_center(as_screen(), AS_U(60), as_ceil8(h));
+    AsRect in = as_sheet(box, open, true);
+    as_txt_fit(AS_T_TITLE, c->title, in.x, in.y, in.w, TH->text, AS_AL_LEFT);
+    AsRect area = in;
+    as_cut_top(&area, as_txt_h(AS_T_TITLE) + AS_U(2));
+    AsRowSpec *rows = calloc((size_t)(c->n ? c->n : 1), sizeof(AsRowSpec));
+    for (int i = 0; rows && i < c->n; i++) { rows[i].label = c->opts[i]; rows[i].acc = AS_ACC_NONE; }
+    int r = rows ? vn_list(as_id("vn.choice.list"), area, rows, c->n, &c->l, input, NULL) : -1;
+    free(rows);
+    as_alpha_pop();
+    if (input) {
+        if (r >= 0) { chosen = r; c->open = 0; }
+        as_input_consume();
+    }
+    return chosen;
+}
+
+int vn_open_url(const char *url) {
+#ifdef __vita__
+    SceAppUtilWebBrowserParam p;
+    memset(&p, 0, sizeof p);
+    p.str = url;
+    p.strlen = strlen(url);
+    p.launchMode = 1;
+    int r = sceAppUtilLaunchWebBrowser(&p);
+    if (r < 0) { vn_toast_err("Couldn't open the browser"); return -1; }
+    return 0;
+#else
+    char msg[300];
+    snprintf(msg, sizeof msg, "Open %s", url);
+    vn_toast(msg);
+    return 0;
 #endif
 }

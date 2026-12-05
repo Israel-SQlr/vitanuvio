@@ -102,12 +102,57 @@ int vn_should_exit(void);
 
 VnScreen *scr_main_create(void);    /* tabs: Home, Search, My List, Add-ons, Account */
 VnScreen *scr_details_create(const char *type, const char *id, const char *name, const char *poster);
+VnScreen *scr_folder_create(const char *coll_id, const char *folder_id);
+/* Poster grid of items in area. Returns the item chosen this frame (✕ / tap), -1 none;
+ * *long_press gets an item long-pressed or □ pressed on (-1 none). */
+int vn_poster_grid(AsId id, AsRect area, const MetaPreview *items, int n, AsGrid *g, bool input, int cols, int *long_press);
 VnScreen *scr_streams_create(const PlayCtx *ctx, const char *binge, const char *addon, int autoplay);
 VnScreen *scr_player_create(const StreamList *streams, int index, const PlayCtx *ctx);
 
 /* Shared bits */
 void vn_back_title(AsRect bar, const char *title, const char *meta); /* "○ title · meta" top bar */
 void vn_status(float right, float cy);   /* clock + battery % + battery icon */
+
+#define VN_VERSION "1.0.0-beta.2"
+#define VN_AUTHOR "Israel Sekhwela"
+#define VN_REPO_URL "https://github.com/Israel-SQlr/vitanuvio"
+#define VN_DONATE_URL "https://paypal.me/IsraelSQlr"
+
+/* Scrollable list of rows in area. Returns the row chosen this frame (✕ or tap), else -1.
+ * *cycle (may be NULL) gets -1 / +1 when Left / Right is pressed on the focused row. */
+int vn_list(AsId id, AsRect area, const AsRowSpec *rows, int n, AsList *l, bool input, int *cycle);
+
+/* A centred picker sheet: title + options; draw it last each frame. */
+typedef struct {
+    int open;
+    char title[64];
+    char **opts;
+    int n;
+    AsList l;
+    int tag;            /* caller's meaning */
+} VnChoice;
+void vn_choice_open(VnChoice *c, const char *title, const char *const *opts, int n, int selected, int tag);
+int vn_choice_frame(VnChoice *c);   /* index chosen this frame, -1 none (closes itself on choose/back) */
+void vn_choice_free(VnChoice *c);
+
+int vn_open_url(const char *url);   /* system browser; 0 ok */
+
+/* Home rows: every catalog that can appear on Home, in the user's order. */
+typedef struct {
+    Addon *a;
+    AddonCatalog *c;
+    int visible;
+    char key[400];      /* manifest|type|id */
+} HomeCat;
+#define MAX_HOME_CATS 96
+int vn_home_catalogs(HomeCat *out, int max);
+void vn_home_save(const HomeCat *cats, int n);
+int vn_setting_on(const char *key, int def);    /* "1"/"0" settings */
+
+/* the root screen's tabs */
+enum { TAB_HOME, TAB_SEARCH, TAB_LIST, TAB_SETTINGS, TAB_COUNT };
+void vn_settings_tab(bool input);    /* Settings tab body (scr_settings.c) */
+void vn_apply_appearance(void);      /* theme + clock from settings */
 const char *vn_type_label(const char *type);
 
 #endif
