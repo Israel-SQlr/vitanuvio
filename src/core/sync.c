@@ -463,3 +463,141 @@ int api_push_collections(Session *s, const char *json_array) {
     free(body);
     return r;
 }
+
+/* ------------------------------------------------------------------ QR sign-in */
+
+#define QR_LINK_BASE "https://nuvio.tv/link"
+#define QR_LEGACY_BASE "https://nuvio.tv/tv-login"
+
+static int anon_post(const char *path, const char *body, char **resp) {
+    char *url = str_printf("%s%s", NUVIO_API_BASE, path);
+    HttpHeader h[] = { { "apikey", NUVIO_API_KEY }, { "Content-Type", "application/json" }, { "Accept", "application/json" } };
+    size_t len = 0;
+    int st = http_request("POST", url, h, 3, body, strlen(body), resp, &len, MAX_RESP);
+    free(url);
+    return st;
+}
+
+void qr_session_clear(QrSession *q) {
+    free(q->device_code); free(q->user_code); free(q->url); free(q->link); free(q->expires_at);
+    memset(q, 0, sizeof(*q));
+}
+
+int api_qr_start(const char *nonce, const char *device_name, QrSession *out, char *err, int errlen) {
+    memset(out, 0, sizeof(*out));
+    char *n = json_escape(nonce), *d = json_escape(device_name ? device_name : "PS Vita");
+    char *body = str_printf("{\"p_device_nonce\":%s,\"p_redirect_base_url\":\"" QR_LINK_BASE "\",\"p_device_type\":\"tv\",\"p_device_name\":%s}", n, d);
+    char *resp = NULL;
+    int st = anon_post("/rest/v1/rpc/start_device_login_session", body, &resp);
+    free(body);
+    int ok = -1;
+    JNode *r = st >= 200 && st < 300 && resp ? json_parse(resp, strlen(resp)) : NULL;
+    JNode *row = r && r->type == J_ARR ? r->child : r;
+    if (row && json_str(row, "device_code") && json_str(row, "verification_uri_complete")) {
+        out->device_code = xstrdup(json_str(row, "device_code"));
+        out->user_code = xstrdup(json_str(row, "user_code") ? json_str(row, "user_code") : json_str(row, "device_code"));
+        out->url = xstrdup(json_str(row, "verification_uri_complete"));
+        out->link = xstrdup(json_str(row, "verification_uri") ? json_str(row, "verification_uri") : QR_LINK_BASE);
+        out->expires_at = xstrdup(json_str(row, "expires_at"));
+        out->interval = (int)json_num(row, "poll_interval_seconds", 3);
+        ok = 0;
+    } else if (resp && str_icontains(resp, "could not find the function")) {
+        /* older servers: the original TV login session */
+        json_free(r);
+        r = NULL;
+        free(resp);
+        resp = NULL;
+        body = str_printf("{\"p_device_nonce\":%s,\"p_redirect_base_url\":\"" QR_LEGACY_BASE "\",\"p_device_name\":%s}", n, d);
+        st = anon_post("/rest/v1/rpc/start_tv_login_session", body, &resp);
+        free(body);
+        r = st >= 200 && st < 300 && resp ? json_parse(resp, strlen(resp)) : NULL;
+        row = r && r->type == J_ARR ? r->child : r;
+        if (row && json_str(row, "code") && json_str(row, "web_url")) {
+            out->device_code = xstrdup(json_str(row, "code"));
+            out->user_code = xstrdup(json_str(row, "code"));
+            out->url = xstrdup(json_str(row, "web_url"));
+            out->link = xstrdup(QR_LEGACY_BASE);
+            out->expires_at = xstrdup(json_str(row, "expires_at"));
+            out->interval = (int)json_num(row, "poll_interval_seconds", 3);
+            ok = 0;
+        }
+    }
+    if (ok != 0) {
+        char *m = api_error_message(resp, st);
+        snprintf(err, (size_t)errlen, "%s", m ? m : "Couldn't start QR sign-in");
+        free(m);
+    }
+    if (out->interval < 2) out->interval = 2;
+    json_free(r);
+    free(resp);
+    free(n);
+    free(d);
+    return ok;
+}
+
+int api_qr_poll(const char *code, const char *nonce, char *status, int status_len, int *interval) {
+    char *c = json_escape(code), *n = json_escape(nonce);
+    char *body = str_printf("{\"p_code\":%s,\"p_device_nonce\":%s}", c, n);
+    free(c);
+    free(n);
+    char *resp = NULL;
+    int st = anon_post("/rest/v1/rpc/poll_tv_login_session", body, &resp);
+    free(body);
+    int ok = -1;
+    JNode *r = st >= 200 && st < 300 && resp ? json_parse(resp, strlen(resp)) : NULL;
+    JNode *row = r && r->type == J_ARR ? r->child : r;
+    if (row && json_str(row, "status")) {
+        snprintf(status, (size_t)status_len, "%s", json_str(row, "status"));
+        int iv = (int)json_num(row, "poll_interval_seconds", 0);
+        if (iv > 0 && interval) *interval = iv < 2 ? 2 : iv;
+        ok = 0;
+    } else if (resp && str_icontains(resp, "expired")) {
+        snprintf(status, (size_t)status_len, "expired");
+        ok = 0;
+    }
+    json_free(r);
+    free(resp);
+    return ok;
+}
+
+int api_qr_exchange(const char *code, const char *nonce, Session *out, char *err, int errlen) {
+    char *c = json_escape(code), *n = json_escape(nonce);
+    char *body = str_printf("{\"code\":%s,\"device_nonce\":%s}", c, n);
+    free(c);
+    free(n);
+    char *resp = NULL;
+    int st = anon_post("/functions/v1/tv-logins-exchange", body, &resp);
+    free(body);
+    int ok = -1;
+    if (st >= 200 && st < 300 && resp && parse_session(resp, out) == 0) {
+        if (out->profile <= 0) out->profile = 1;
+        ok = 0;
+    } else {
+        char *m = api_error_message(resp, st);
+        snprintf(err, (size_t)errlen, "%s", m ? m : "Couldn't finish signing in");
+        free(m);
+    }
+    free(resp);
+    return ok;
+}
+
+/* "2026-12-05T21:40:00.123+00:00" / "...Z" -> seconds since 1970 (UTC) */
+uint64_t iso8601_to_epoch(const char *s) {
+    int y, mo, d, h = 0, mi = 0, se = 0;
+    if (!s || sscanf(s, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) < 3) return 0;
+    /* days from civil (Howard Hinnant) */
+    y -= mo <= 2;
+    long era = (y >= 0 ? y : y - 399) / 400;
+    long yoe = y - era * 400;
+    long doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    long days = era * 146097 + doe - 719468;
+    long t = days * 86400L + h * 3600L + mi * 60L + se;
+    const char *z = s + strcspn(s, "+Z");   /* timezone offset */
+    if (*z == '+' || (*z == '-' && z > s + 10)) {
+        int oh = 0, om = 0;
+        sscanf(z + 1, "%d:%d", &oh, &om);
+        t -= (*z == '+' ? 1 : -1) * (oh * 3600L + om * 60L);
+    }
+    return t > 0 ? (uint64_t)t : 0;
+}

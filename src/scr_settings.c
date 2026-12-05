@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { P_ACCOUNT, P_ADDONS, P_COLLECTIONS, P_COLLECTION, P_FOLDER, P_HOME, P_PLAYER, P_APPEARANCE, P_ABOUT, P_CREDITS, P_UPDATES, P_DONATE };
+enum { P_ACCOUNT, P_ADDONS, P_COLLECTIONS, P_COLLECTION, P_FOLDER, P_HOME, P_PLAYER, P_APPEARANCE, P_ABOUT, P_CREDITS, P_UPDATES, P_DONATE, P_QR };
 enum { DLG_NONE, DLG_SIGNOUT, DLG_REMOVE_ADDON, DLG_DELETE_COLL, DLG_DELETE_FOLDER, DLG_INSTALL };
 
 typedef struct {
@@ -22,6 +22,7 @@ typedef struct {
     AsList list;
     VnChoice choice;
     int dlg, dlg_focus;
+    int dlg_shown;           /* the pop-up has been on screen for a frame (ignore the press that opened it) */
     /* account */
     char email[256], pass[256];
     int busy;
@@ -62,20 +63,25 @@ static void hints2(const char *confirm, const char *extra_label, AsButton extra)
 
 /* confirmation dialog; returns 1 when confirmed this frame */
 static int run_dialog(Page *p, const char *title, const char *body, const char *confirm) {
-    float open = as_spring(as_id("vn.set.dlg"), p->dlg != DLG_NONE ? 1.f : 0.f, AS_SPRING_GLIDE);
-    if (open < 0.01f || p->dlg == DLG_NONE) return 0;
+    float open = as_spring_from(as_id("vn.set.dlg"), 0.f, p->dlg != DLG_NONE ? 1.f : 0.f, AS_SPRING_GLIDE);
+    if (p->dlg == DLG_NONE) { p->dlg_shown = 0; return 0; }
     AsDialog d = { title, body, "Cancel", confirm, true, p->dlg_focus };
     int res = -1;
-    if (as_nav(AS_LEFT)) p->dlg_focus = 0;
-    if (as_nav(AS_RIGHT)) p->dlg_focus = 1;
-    if (as_pressed(AS_CONFIRM)) res = p->dlg_focus;
-    if (as_pressed(AS_BACK)) res = 0;
+    bool fresh = !p->dlg_shown;   /* the press that opened it must not also answer it */
+    p->dlg_shown = 1;
+    if (!fresh) {
+        if (as_nav(AS_LEFT)) p->dlg_focus = 0;
+        if (as_nav(AS_RIGHT)) p->dlg_focus = 1;
+        if (as_pressed(AS_CONFIRM)) res = p->dlg_focus;
+        if (as_pressed(AS_BACK)) res = 0;
+    }
     d.focus = p->dlg_focus;
     as_input_consume();
     int t = as_dialog(as_id("vn.set.dialog"), &d, open);
-    if (t >= 0) res = t;
+    if (t >= 0 && !fresh) res = t;
     if (res < 0) return 0;
     p->dlg = DLG_NONE;
+    p->dlg_shown = 0;
     return res == 1;
 }
 
@@ -168,19 +174,22 @@ static void frame_account(Page *p) {
         char dots[40] = "";
         size_t pl = strlen(p->pass);
         for (size_t i = 0; i < pl && i < 12; i++) memcpy(dots + i * 3, "\xE2\x80\xA2", 3);
-        AsRowSpec rows[4] = {
+        AsRowSpec rows[5] = {
+            { as_icon_grid, "Sign in with QR code", "Scan with your phone and approve, like Nuvio on TV", NULL, AS_ACC_CHEVRON },
             { as_icon_user, "Email", NULL, p->email[0] ? p->email : "Not set", AS_ACC_VALUE },
             { as_icon_info, "Password", NULL, pl ? dots : "Not set", AS_ACC_VALUE },
-            { as_icon_check, p->busy == 1 ? "Signing in\xE2\x80\xA6" : "Sign in", NULL, NULL, AS_ACC_CHEVRON },
+            { as_icon_check, p->busy == 1 ? "Signing in\xE2\x80\xA6" : "Sign in with email", NULL, NULL, AS_ACC_CHEVRON },
             { as_icon_plus, p->busy == 2 ? "Creating account\xE2\x80\xA6" : "Create account", NULL, NULL, AS_ACC_CHEVRON },
         };
-        rows[2].disabled = rows[3].disabled = p->busy != 0;
-        int r = vn_list(as_id("vn.acc.out"), body, rows, 4, &p->list, input, NULL);
-        if (r == 0) vn_text_open("Email", p->email, 0, set_email, p);
-        else if (r == 1) vn_text_open("Password", "", 1, set_pass, p);
-        else if (r == 2) start_sign_in(p, 0);
-        else if (r == 3) start_sign_in(p, 1);
-        if (p->busy) as_spinner(as_right(body) - AS_U(4), body.y + AS_U(4) * 2 + AS_H_ROW * 2 + AS_U(3), AS_U(2), TH->text2);
+        rows[0].selected = true;
+        rows[3].disabled = rows[4].disabled = p->busy != 0;
+        int r = vn_list(as_id("vn.acc.out"), body, rows, 5, &p->list, input, NULL);
+        if (r == 0) vn_push(page_create(P_QR));
+        else if (r == 1) vn_text_open("Email", p->email, 0, set_email, p);
+        else if (r == 2) vn_text_open("Password", "", 1, set_pass, p);
+        else if (r == 3) start_sign_in(p, 0);
+        else if (r == 4) start_sign_in(p, 1);
+        if (p->busy) as_spinner(as_right(body) - AS_U(4), body.y + (AS_H_ROW_DETAIL + AS_HALF) * 3.5f, AS_U(2), TH->text2);
     } else {
         char synced[64], profile[96];
         fmt_ago(synced, sizeof synced, account_last_sync());
@@ -206,11 +215,11 @@ static void frame_account(Page *p) {
             account_profile_name_at((pos + (cyc < 0 ? np - 1 : 1)) % np, &idx);
             account_set_profile(idx);
         } else if (r == 2) account_sync_now();
-        else if (r == 3) { p->dlg = DLG_SIGNOUT; p->dlg_focus = 0; }
+        else if (r == 3) { p->dlg = DLG_SIGNOUT; p->dlg_focus = 1; }   /* you chose Sign out: confirm is the default */
     }
     if (input && as_pressed(AS_BACK)) vn_pop();
     hints2("Select", NULL, 0);
-    if (run_dialog(p, "Sign out?", "Your progress stays on this Vita. Sign in again any time to sync.", "Sign out")) {
+    if (run_dialog(p, "Sign out of Nuvio?", "VitaNuvio stops syncing with your Nuvio account. Your Library, progress and add-ons stay on this Vita, and you can sign in again any time.", "Sign out")) {
         account_sign_out();
         as_list_set(&p->list, 4, 0);
         vn_toast("Signed out");
@@ -689,6 +698,72 @@ static void frame_about(Page *p) {
     hints2("Open", NULL, 0);
 }
 
+/* ------------------------------------------------------------------ QR sign-in */
+
+static void frame_qr(Page *p) {
+    page_frame_begin(p, "Sign in with QR code", "Nuvio");
+    bool input = page_input(p);
+    QrState st = account_qr_state();
+    if (st == QR_DONE || (account_signed_in() && st != QR_EXCHANGING)) {
+        account_qr_stop();
+        vn_toast_ok("Signed in to Nuvio");
+        vn_pop();
+        return;
+    }
+    AsRect body = as_frame_body();
+    AsRect card = as_rect(body.x, body.y, AS_U(36), AS_U(36));
+    if (st == QR_WAITING || st == QR_EXCHANGING) {
+        as_elevation(card, AS_R_LG, AS_ELEV_2);
+        vn_qr(account_qr_url(), card);
+        if (st == QR_EXCHANGING) {
+            as_fill(card, AS_R_LG, as_hexa(0xFFFFFF, 0.85f));
+            as_spinner(as_cx(card), as_cy(card), AS_U(4), as_hex(0x333333));
+        }
+    } else {
+        as_fill(card, AS_R_LG, TH->surface1);
+        if (st == QR_STARTING) as_spinner(as_cx(card), as_cy(card), AS_U(4), TH->text2);
+        else as_icon_refresh(as_cx(card), as_cy(card), AS_U(6), TH->text3);
+    }
+    float x = as_right(card) + AS_U(5), w = as_right(body) - x, y = body.y;
+    as_txt(AS_T_TITLE, "Link your Nuvio account", x, y, TH->text, AS_AL_LEFT);
+    y += as_txt_h(AS_T_TITLE) + AS_U(1);
+    static const char *const STEPS[] = {
+        "1.  Scan the code with your phone's camera",
+        "2.  Sign in to Nuvio on your phone if asked",
+        "3.  Approve the PS Vita: VitaNuvio signs in by itself",
+    };
+    for (int i = 0; i < 3; i++) { as_txt_fit(AS_T_CALLOUT, STEPS[i], x, y, w, TH->text2, AS_AL_LEFT); y += as_txt_h(AS_T_CALLOUT) + AS_HALF; }
+    y += AS_U(2);
+    if (st == QR_WAITING || st == QR_EXCHANGING) {
+        char link[160];
+        const char *l = account_qr_link();
+        if (!strncmp(l, "https://", 8)) l += 8;
+        snprintf(link, sizeof link, "No camera? Go to %s and enter", l);
+        as_txt_fit(AS_T_META, link, x, y, w, TH->text3, AS_AL_LEFT);
+        y += as_txt_h(AS_T_META);
+        as_txt_fit(AS_T_DISPLAY, account_qr_code(), x, y, w, TH->accent_text, AS_AL_LEFT);
+        y += as_txt_h(AS_T_DISPLAY) + AS_U(1);
+        char status[96];
+        int left = account_qr_seconds_left();
+        if (st == QR_EXCHANGING) snprintf(status, sizeof status, "Approved. Signing in\xE2\x80\xA6");
+        else if (left >= 0) snprintf(status, sizeof status, "Waiting for approval  \xC2\xB7  code expires in %d:%02d", left / 60, left % 60);
+        else snprintf(status, sizeof status, "Waiting for approval\xE2\x80\xA6");
+        as_spinner(x + AS_U(1), y + as_txt_h(AS_T_LABEL) / 2, AS_U(2), TH->accent);
+        as_txt_fit(AS_T_LABEL, status, x + AS_U(3), y, w - AS_U(3), TH->text, AS_AL_LEFT);
+    } else if (st == QR_STARTING) {
+        as_txt(AS_T_LABEL, "Getting a code from Nuvio\xE2\x80\xA6", x, y, TH->text2, AS_AL_LEFT);
+    } else if (st == QR_FAILED || st == QR_EXPIRED) {
+        as_txt_wrap(AS_T_CALLOUT, account_qr_message()[0] ? account_qr_message() : "Something went wrong", x, y, w, TH->danger, AS_AL_LEFT, 3);
+        y += as_txt_h(AS_T_CALLOUT) * 2 + AS_U(2);
+        AsRowSpec rows[] = { { as_icon_refresh, "Get a new code", NULL, NULL, AS_ACC_CHEVRON } };
+        if (vn_list(as_id("vn.qr.retry"), as_rect(x - AS_U(2), y, w + AS_U(2), AS_H_ROW + AS_U(1)), rows, 1, &p->list, input, NULL) == 0) account_qr_start();
+    }
+    if (input && as_pressed(AS_TRIANGLE) && st != QR_EXCHANGING) account_qr_start();
+    if (input && as_pressed(AS_BACK)) { account_qr_stop(); vn_pop(); }
+    AsHint h[] = { { AS_TRIANGLE, 0, "New code" }, { AS_BACK, 0, "Back" } };
+    as_hints(as_frame_hints(), h, 2);
+}
+
 /* ------------------------------------------------------------------ updates */
 
 static void fmt_mb(char *out, size_t n, long bytes) { snprintf(out, n, "%.1f MB", bytes / 1048576.0); }
@@ -767,17 +842,21 @@ static void frame_updates(Page *p) {
         snprintf(b, sizeof b, "VitaNuvio closes and VitaShell opens. Go to ux0:, select VitaNuvio-update.vpk and press Cross to install. Your settings and lists are kept.");
         AsDialog d = { "Install the update?", b, "Not now", "Open VitaShell", false, p->dlg_focus };
         int res = -1;
+        bool fresh = p->dlg == DLG_INSTALL && !p->dlg_shown;
         if (p->dlg == DLG_INSTALL) {
-            if (as_nav(AS_LEFT)) p->dlg_focus = 0;
-            if (as_nav(AS_RIGHT)) p->dlg_focus = 1;
-            if (as_pressed(AS_CONFIRM)) res = p->dlg_focus;
-            if (as_pressed(AS_BACK)) res = 0;
+            p->dlg_shown = 1;
+            if (!fresh) {
+                if (as_nav(AS_LEFT)) p->dlg_focus = 0;
+                if (as_nav(AS_RIGHT)) p->dlg_focus = 1;
+                if (as_pressed(AS_CONFIRM)) res = p->dlg_focus;
+                if (as_pressed(AS_BACK)) res = 0;
+            }
             d.focus = p->dlg_focus;
             as_input_consume();
         }
         int t = as_dialog(as_id("vn.up.dialog"), &d, open);
-        if (t >= 0 && p->dlg == DLG_INSTALL) res = t;
-        if (res >= 0) { p->dlg = DLG_NONE; if (res == 1) up_launch_installer(); }
+        if (t >= 0 && p->dlg == DLG_INSTALL && !fresh) res = t;
+        if (res >= 0) { p->dlg = DLG_NONE; p->dlg_shown = 0; if (res == 1) up_launch_installer(); }
     }
 }
 
@@ -851,6 +930,7 @@ static void page_frame(VnScreen *s) {
     case P_CREDITS: frame_credits(p); break;
     case P_UPDATES: frame_updates(p); break;
     case P_DONATE: frame_donate(p); break;
+    case P_QR: frame_qr(p); break;
     }
 }
 
@@ -878,6 +958,7 @@ static VnScreen *page_create(int kind) {
         const char *e = settings_get("acct.email");
         if (e && !account_signed_in()) snprintf(p->email, sizeof p->email, "%s", e);
     }
+    if (kind == P_QR) account_qr_start();
     if (kind == P_UPDATES && up_state() != UP_READY && up_state() != UP_DOWNLOADING && up_state() != UP_AVAILABLE) up_check(1);
     if (kind == P_ABOUT) {
 #ifdef __vita__
@@ -890,3 +971,5 @@ static VnScreen *page_create(int kind) {
     }
     return &p->base;
 }
+
+VnScreen *scr_updates_create(void) { return page_create(P_UPDATES); }

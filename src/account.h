@@ -22,6 +22,17 @@ typedef void (*AccountCallback)(int ok, const char *message, void *ud);
 void account_sign_in(const char *email, const char *password, int create, AccountCallback cb, void *ud);
 void account_sign_out(void);
 
+/* QR sign-in (Nuvio's device link): show account_qr_url() as a QR code; the phone approves. */
+typedef enum { QR_IDLE, QR_STARTING, QR_WAITING, QR_EXCHANGING, QR_DONE, QR_FAILED, QR_EXPIRED } QrState;
+void account_qr_start(void);
+void account_qr_stop(void);
+QrState account_qr_state(void);
+const char *account_qr_url(void);     /* what the QR code holds */
+const char *account_qr_code(void);    /* code to type at account_qr_link() */
+const char *account_qr_link(void);
+const char *account_qr_message(void);
+int account_qr_seconds_left(void);    /* -1 unknown */
+
 void account_sync_now(void);
 void account_changed(void);              /* local data changed: push soon */
 void account_addons_changed(void);       /* add-on list changed locally */

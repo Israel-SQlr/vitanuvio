@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __vita__
+#include <psp2/kernel/rng.h>
+#endif
 
 #define SYNC_INTERVAL_MS (5 * 60 * 1000)
 #define PUSH_DEBOUNCE_MS 3000
@@ -159,6 +162,179 @@ void account_sign_out(void) {
     g_state = SYNC_IDLE;
     g_msg[0] = '\0';
     g_last_ok = 0;
+}
+
+/* ------------------------------------------------------------------ QR sign-in */
+
+static QrState g_qr = QR_IDLE;
+static QrSession g_qs;
+static char g_qr_nonce[48], g_qr_msg[160];
+static uint64_t g_qr_next_poll, g_qr_expires;   /* now_ms() based */
+static int g_qr_busy, g_qr_gen;
+
+QrState account_qr_state(void) { return g_qr; }
+const char *account_qr_url(void) { return g_qs.url ? g_qs.url : ""; }
+const char *account_qr_code(void) { return g_qs.user_code ? g_qs.user_code : ""; }
+const char *account_qr_link(void) { return g_qs.link ? g_qs.link : "nuvio.tv/link"; }
+const char *account_qr_message(void) { return g_qr_msg; }
+int account_qr_seconds_left(void) {
+    if (!g_qr_expires) return -1;
+    uint64_t now = now_ms();
+    return now >= g_qr_expires ? 0 : (int)((g_qr_expires - now) / 1000);
+}
+
+static void make_nonce(char *out, size_t n) {
+    unsigned char b[24];
+    static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+#ifdef __vita__
+    if (sceKernelGetRandomNumber(b, sizeof b) < 0)
+#else
+    FILE *f = fopen("/dev/urandom", "rb");
+    size_t got = f ? fread(b, 1, sizeof b, f) : 0;
+    if (f) fclose(f);
+    if (got != sizeof b)
+#endif
+        for (size_t i = 0; i < sizeof b; i++) b[i] = (unsigned char)(rand() ^ (int)(now_ms() >> (i % 8)));
+    /* base64url without padding, as the Nuvio app sends */
+    size_t o = 0;
+    for (size_t i = 0; i + 2 < sizeof b && o + 4 < n; i += 3) {
+        unsigned v = (unsigned)b[i] << 16 | (unsigned)b[i + 1] << 8 | b[i + 2];
+        out[o++] = A[v >> 18 & 63]; out[o++] = A[v >> 12 & 63]; out[o++] = A[v >> 6 & 63]; out[o++] = A[v & 63];
+    }
+    out[o] = 0;
+}
+
+typedef struct { int gen; char nonce[48]; QrSession qs; int ok; char err[160]; } QrStartJob;
+
+static void qrstart_work(void *ud) {
+    QrStartJob *j = ud;
+    j->ok = api_qr_start(j->nonce, "PS Vita (VitaNuvio)", &j->qs, j->err, sizeof j->err) == 0;
+}
+
+static void qrstart_done(void *ud) {
+    QrStartJob *j = ud;
+    g_qr_busy = 0;
+    if (j->gen == g_qr_gen && g_qr == QR_STARTING) {
+        if (j->ok) {
+            qr_session_clear(&g_qs);
+            g_qs = j->qs;
+            memset(&j->qs, 0, sizeof j->qs);
+            g_qr = QR_WAITING;
+            g_qr_msg[0] = 0;
+            g_qr_next_poll = now_ms() + (uint64_t)g_qs.interval * 1000;
+            uint64_t exp = iso8601_to_epoch(g_qs.expires_at), wall = (uint64_t)(epoch_ms() / 1000);
+            g_qr_expires = exp > wall ? now_ms() + (exp - wall) * 1000 : now_ms() + 600000;
+        } else {
+            g_qr = QR_FAILED;
+            snprintf(g_qr_msg, sizeof g_qr_msg, "%s", j->err);
+        }
+    }
+    qr_session_clear(&j->qs);
+    free(j);
+}
+
+void account_qr_start(void) {
+    if (g_qr_busy) return;
+    g_qr_gen++;
+    qr_session_clear(&g_qs);
+    g_qr_expires = 0;
+    make_nonce(g_qr_nonce, sizeof g_qr_nonce);
+    QrStartJob *j = calloc(1, sizeof(QrStartJob));
+    if (!j) return;
+    j->gen = g_qr_gen;
+    snprintf(j->nonce, sizeof j->nonce, "%s", g_qr_nonce);
+    g_qr = QR_STARTING;
+    g_qr_busy = 1;
+    jobs_submit(qrstart_work, qrstart_done, j);
+}
+
+void account_qr_stop(void) {
+    g_qr_gen++;
+    g_qr = QR_IDLE;
+    qr_session_clear(&g_qs);
+    memset(g_qr_nonce, 0, sizeof g_qr_nonce);
+}
+
+typedef struct { int gen; char code[96], nonce[48], status[32]; int interval, ok; } QrPollJob;
+
+static void qrpoll_work(void *ud) {
+    QrPollJob *j = ud;
+    j->ok = api_qr_poll(j->code, j->nonce, j->status, sizeof j->status, &j->interval) == 0;
+}
+
+typedef struct { int gen; char code[96], nonce[48]; Session s; int ok; char err[160]; } QrExchJob;
+
+static void qrexch_work(void *ud) {
+    QrExchJob *j = ud;
+    j->ok = api_qr_exchange(j->code, j->nonce, &j->s, j->err, sizeof j->err) == 0;
+}
+
+static void qrexch_done(void *ud) {
+    QrExchJob *j = ud;
+    g_qr_busy = 0;
+    if (j->gen == g_qr_gen && g_qr == QR_EXCHANGING) {
+        if (j->ok) {
+            /* same as an email sign-in from here on */
+            session_clear(&g_s);
+            g_s = j->s;
+            g_s.profile = 1;
+            memset(&j->s, 0, sizeof j->s);
+            g_session_gen++;
+            save_session();
+            settings_set("acct.bootstrap", "1");
+            api_profiles_free(g_profiles, g_nprofiles);
+            g_profiles = NULL;
+            g_nprofiles = 0;
+            g_qr = QR_DONE;
+            qr_session_clear(&g_qs);
+            account_sync_now();
+        } else {
+            g_qr = QR_FAILED;
+            snprintf(g_qr_msg, sizeof g_qr_msg, "%s", j->err);
+        }
+    }
+    session_clear(&j->s);
+    memset(j->nonce, 0, sizeof j->nonce);
+    free(j);
+}
+
+static void qrpoll_done(void *ud) {
+    QrPollJob *j = ud;
+    g_qr_busy = 0;
+    if (j->gen == g_qr_gen && g_qr == QR_WAITING) {
+        if (j->interval >= 2) g_qs.interval = j->interval;
+        g_qr_next_poll = now_ms() + (uint64_t)g_qs.interval * 1000;
+        if (j->ok && !strcmp(j->status, "approved")) {
+            QrExchJob *x = calloc(1, sizeof(QrExchJob));
+            if (x) {
+                x->gen = g_qr_gen;
+                snprintf(x->code, sizeof x->code, "%s", g_qs.device_code);
+                snprintf(x->nonce, sizeof x->nonce, "%s", g_qr_nonce);
+                g_qr = QR_EXCHANGING;
+                g_qr_busy = 1;
+                jobs_submit(qrexch_work, qrexch_done, x);
+            }
+        } else if (j->ok && (!strcmp(j->status, "expired") || !strcmp(j->status, "used") || !strcmp(j->status, "cancelled"))) {
+            g_qr = QR_EXPIRED;
+            snprintf(g_qr_msg, sizeof g_qr_msg, !strcmp(j->status, "cancelled") ? "The sign-in was cancelled on your phone" : "This code has expired");
+        }
+        /* pending, or a failed poll: keep waiting until it expires */
+    }
+    free(j);
+}
+
+static void qr_tick(void) {
+    if (g_qr != QR_WAITING || g_qr_busy) return;
+    uint64_t now = now_ms();
+    if (g_qr_expires && now >= g_qr_expires) { g_qr = QR_EXPIRED; snprintf(g_qr_msg, sizeof g_qr_msg, "This code has expired"); return; }
+    if (now < g_qr_next_poll) return;
+    QrPollJob *j = calloc(1, sizeof(QrPollJob));
+    if (!j) return;
+    j->gen = g_qr_gen;
+    snprintf(j->code, sizeof j->code, "%s", g_qs.device_code ? g_qs.device_code : "");
+    snprintf(j->nonce, sizeof j->nonce, "%s", g_qr_nonce);
+    g_qr_busy = 1;
+    jobs_submit(qrpoll_work, qrpoll_done, j);
 }
 
 void account_set_profile(int index) {
@@ -466,6 +642,7 @@ void account_sync_now(void) {
 }
 
 void account_tick(void) {
+    qr_tick();
     if (!account_signed_in() || g_running) return;
     uint64_t now = now_ms();
     if (g_push_at && now >= g_push_at) { account_sync_now(); return; }

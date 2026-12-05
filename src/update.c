@@ -203,7 +203,7 @@ static void check_done(void *ud) {
         g_notes = j->notes;
         j->notes = NULL;
         g_state = j->tag[0] && vn_version_newer(j->tag, VN_VERSION) ? UP_AVAILABLE : UP_CURRENT;
-        if (g_state == UP_AVAILABLE) {
+        if (g_state == UP_AVAILABLE && !j->quiet) {   /* at start-up the main screen asks with a pop-up */
             char m[160];
             snprintf(m, sizeof m, "VitaNuvio %s is available. See Settings \xE2\x80\xBA Updates", j->tag);
             vn_toast_ok(m);
@@ -220,6 +220,12 @@ static void check_done(void *ud) {
 void up_check(int quiet) {
     if (g_busy) return;
 #ifndef __vita__
+    if (getenv("VN_FAKE_LATEST")) {   /* screenshots: pretend GitHub has this release */
+        snprintf(g_latest, sizeof g_latest, "%s", getenv("VN_FAKE_LATEST"));
+        g_state = vn_version_newer(g_latest, VN_VERSION) ? UP_AVAILABLE : UP_CURRENT;
+        g_size = 2300000;
+        return;
+    }
     if (getenv("VN_NO_UPDATE_CHECK")) return;   /* screenshot runs: don't spend the network's GitHub allowance */
 #endif
     CheckJob *j = calloc(1, sizeof(CheckJob));

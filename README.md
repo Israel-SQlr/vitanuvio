@@ -31,7 +31,8 @@
   and no web views.
 - **Stremio add-ons:** install any add-on by its `manifest.json` or `stremio://` link. Catalogs,
   details, streams and subtitles all come from your add-ons. Cinemeta is installed by default.
-- **Nuvio account sync:** sign in with your Nuvio account to sync watch progress, your Library,
+- **Nuvio account sync:** sign in by scanning a QR code with your phone, just like Nuvio on TV
+  (or with email and password), to sync watch progress, your Library,
   watched history, collections and add-ons with Nuvio on your other devices. Profiles are supported.
 - **Home:** the focused title's artwork fills the screen behind its synopsis, with rows for your
   collections, Continue Watching, Library and every catalog, in the order you choose.
@@ -62,8 +63,9 @@
 - **Settings:** account, add-ons, collections, Home rows, player defaults, appearance (theme,
   accent colour, clock) and an About page with the version and download count.
 - **Stream quality:** limit streams to 480p or 360p for smooth playback on slow Wi-Fi.
-- **In-app updates:** VitaNuvio checks GitHub at start-up (or when you ask), downloads and checks
-  the new VPK, then opens VitaShell so you can install it with one press.
+- **In-app updates:** VitaNuvio checks GitHub at start-up (or when you ask) and offers new versions
+  in a pop-up. It downloads and checks the new VPK, then opens VitaShell so you can install it
+  with one press.
 - **Support page:** donate with PayPal by scanning a QR code with your phone, or open
   paypal.me/IsraelSQlr in the browser.
 - **Full touch and button support:** every action works with either, and tapping a button hint
@@ -83,7 +85,8 @@
 | ![Folder editor](docs/screenshots/19_settings_folder.png) | ![Home screen rows](docs/screenshots/20_settings_home.png) |
 | ![Player settings](docs/screenshots/21_settings_player.png) | ![About](docs/screenshots/23_settings_about.png) |
 | ![Updates](docs/screenshots/27_settings_updates.png) | ![Support with PayPal](docs/screenshots/28_settings_support.png) |
-| ![Streams limited to 480p](docs/screenshots/29_streams_480p.png) | |
+| ![Streams limited to 480p](docs/screenshots/29_streams_480p.png) | ![Sign in with a QR code](docs/screenshots/30_sign_in_qr.png) |
+| ![Update pop-up](docs/screenshots/32_update_popup.png) | ![Sign out](docs/screenshots/31_sign_out.png) |
 
 <sub>Screenshots are rendered by the app itself at the Vita's 960 × 544 resolution. The stream
 add-ons shown are local test fixtures.</sub>

@@ -52,7 +52,7 @@ typedef struct {
     AsId id;
 } Feed;
 
-enum { DLG_NONE, DLG_QUIT };
+enum { DLG_NONE, DLG_QUIT, DLG_UPDATE };
 
 /* Discover: browse one catalog by type and genre, as in Nuvio's Search tab */
 typedef struct { AddonRef ref; Addon *a; AddonCatalog *c; } DCat;
@@ -92,6 +92,7 @@ typedef struct {
     VnChoice choice;
     /* dialogs */
     int dlg, dlg_focus;
+    int dlg_shown;          /* on screen for a frame: the press that opened it doesn't answer it */
 } Main;
 
 typedef struct {
@@ -970,23 +971,42 @@ static void tab_list(Main *m, bool input) {
 /* ------------------------------------------------------------------ dialogs + frame */
 
 static void run_dialog(Main *m) {
-    float open = as_spring(as_id("vn.main.dlg"), m->dlg != DLG_NONE ? 1.f : 0.f, AS_SPRING_GLIDE);
-    if (open < 0.01f) return;
+    static int last = DLG_QUIT;
+    if (m->dlg != DLG_NONE) last = m->dlg;
+    float open = as_spring_from(as_id("vn.main.dlg"), 0.f, m->dlg != DLG_NONE ? 1.f : 0.f, AS_SPRING_GLIDE);
+    if (m->dlg == DLG_NONE) m->dlg_shown = 0;
+    if (open < 0.01f && m->dlg == DLG_NONE) return;
+    char title[96], body[300];
     AsDialog d = { "Quit VitaNuvio?", NULL, "Stay", "Quit", false, m->dlg_focus };
+    if (last == DLG_UPDATE) {
+        snprintf(title, sizeof title, "VitaNuvio %s is available", up_latest());
+        snprintf(body, sizeof body, "You have version %s. Get the update now? VitaNuvio downloads it, then opens VitaShell so you can install it.", VN_VERSION);
+        d = (AsDialog){ title, body, "Later", "Get update", false, m->dlg_focus };
+    }
     int res = -1;
+    bool fresh = m->dlg != DLG_NONE && !m->dlg_shown;
     if (m->dlg != DLG_NONE) {
-        if (as_nav(AS_LEFT)) m->dlg_focus = 0;
-        if (as_nav(AS_RIGHT)) m->dlg_focus = 1;
-        if (as_pressed(AS_CONFIRM)) res = m->dlg_focus;
-        if (as_pressed(AS_BACK)) res = 0;
+        m->dlg_shown = 1;
+        if (!fresh) {
+            if (as_nav(AS_LEFT)) m->dlg_focus = 0;
+            if (as_nav(AS_RIGHT)) m->dlg_focus = 1;
+            if (as_pressed(AS_CONFIRM)) res = m->dlg_focus;
+            if (as_pressed(AS_BACK)) res = 0;
+        }
         d.focus = m->dlg_focus;
         as_input_consume();
     }
     int t = as_dialog(as_id("vn.main.dialog"), &d, open);
-    if (t >= 0 && m->dlg != DLG_NONE) res = t;
+    if (t >= 0 && m->dlg != DLG_NONE && !fresh) res = t;
     if (res < 0 || m->dlg == DLG_NONE) return;
+    int which = m->dlg;
     m->dlg = DLG_NONE;
-    if (res == 1) vn_request_exit();
+    m->dlg_shown = 0;
+    if (which == DLG_QUIT && res == 1) vn_request_exit();
+    else if (which == DLG_UPDATE) {
+        settings_set("update.prompted", up_latest());   /* ask once per version */
+        if (res == 1) { up_download(); vn_push(scr_updates_create()); }
+    }
 }
 
 static void main_frame(VnScreen *s) {
@@ -998,6 +1018,11 @@ static void main_frame(VnScreen *s) {
         feed_build(m, &m->home);
     } else if (g_local_version != m->local_version) refresh_local_rows(m);
 
+    /* a newer release than this one: offer it once per version */
+    if (m->dlg == DLG_NONE && !m->choice.open && !vn_text_active() && up_state() == UP_AVAILABLE) {
+        const char *asked = settings_get("update.prompted");
+        if (!asked || strcmp(asked, up_latest())) { m->dlg = DLG_UPDATE; m->dlg_focus = 1; }
+    }
     bool modal = m->dlg != DLG_NONE || m->choice.open || vn_text_active();
     bool input = !modal;
     if (input) {

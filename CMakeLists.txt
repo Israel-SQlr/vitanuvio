@@ -71,4 +71,4 @@ list(APPEND VPK_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE assets/LICENSE-VitaNuvio.txt
   ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md assets/THIRD_PARTY_NOTICES-VitaNuvio.md
   ${WEBP_DIR}/COPYING assets/LICENSE-libwebp.txt)
-astro_create_vpk(VitaNuvio.vpk VNUV00001 VitaNuvio 01.03 eboot.bin ${VPK_FILES})
+astro_create_vpk(VitaNuvio.vpk VNUV00001 VitaNuvio 01.04 eboot.bin ${VPK_FILES})

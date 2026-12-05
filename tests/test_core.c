@@ -600,6 +600,14 @@ static void test_audio_boost(void) {
 }
 
 
+static void test_iso8601(void) {
+    CHECK(iso8601_to_epoch("1970-01-01T00:00:00Z") == 0);
+    CHECK(iso8601_to_epoch("2026-12-05T21:40:00Z") == 1796506800ULL);
+    CHECK(iso8601_to_epoch("2026-12-05T23:40:00+02:00") == 1796506800ULL);
+    CHECK(iso8601_to_epoch("2026-12-05T21:40:00.123456+00:00") == 1796506800ULL);
+    CHECK(iso8601_to_epoch("nonsense") == 0);
+}
+
 static void test_subs(void) {
     const char *list = "{\"subtitles\":[{\"id\":\"1\",\"url\":\"https://s.example/1.srt\",\"lang\":\"eng\"},"
                        "{\"id\":\"2\",\"url\":\"ftp://bad\",\"lang\":\"spa\"},{\"id\":\"3\",\"url\":\"https://s.example/3.vtt\"}]}";
@@ -638,6 +646,7 @@ int main(void) {
     printf("addon\n");     test_manifest_catalog_meta();
     printf("streams\n");   test_streams();
     printf("subs\n");      test_subs();
+    printf("iso8601\n");   test_iso8601();
     printf("store\n");     test_store();
     printf("sync\n");      test_sync();
     printf("store-sync\n"); test_store_sync();

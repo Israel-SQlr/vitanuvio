@@ -78,6 +78,21 @@ void api_watched_free(ApiWatched *w, int n);
 int api_pull_collections(Session *s, char **json_out);
 int api_push_collections(Session *s, const char *json_array);   /* full replace */
 
+/* QR sign-in, as in the Nuvio TV app: the device starts a login session, shows its link as a
+ * QR code, polls until the phone approves it, then exchanges it for a normal session. */
+typedef struct {
+    char *device_code, *user_code;
+    char *url;              /* verification_uri_complete: what the QR code holds */
+    char *link;             /* verification_uri: where to type user_code by hand */
+    char *expires_at;       /* ISO-8601 */
+    int interval;           /* seconds between polls */
+} QrSession;
+int api_qr_start(const char *nonce, const char *device_name, QrSession *out, char *err, int errlen);
+int api_qr_poll(const char *code, const char *nonce, char *status, int status_len, int *interval);
+int api_qr_exchange(const char *code, const char *nonce, Session *out, char *err, int errlen);
+void qr_session_clear(QrSession *q);
+uint64_t iso8601_to_epoch(const char *s);   /* 0 when unparsable */
+
 char *api_error_message(const char *body, int status);
 
 #endif

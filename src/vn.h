@@ -113,7 +113,7 @@ VnScreen *scr_player_create(const StreamList *streams, int index, const PlayCtx 
 void vn_back_title(AsRect bar, const char *title, const char *meta); /* "○ title · meta" top bar */
 void vn_status(float right, float cy);   /* clock + battery % + battery icon */
 
-#define VN_VERSION "1.0.0-beta.4"
+#define VN_VERSION "1.0.0"
 #define VN_AUTHOR "Israel Sekhwela"
 #define VN_REPO_URL "https://github.com/Israel-SQlr/vitanuvio"
 #define VN_DONATE_URL "https://paypal.me/IsraelSQlr"
@@ -163,6 +163,7 @@ const char *up_message(void);       /* last error */
 const char *up_file(void);          /* where the downloaded VPK is saved */
 int up_launch_installer(void);      /* save state and open VitaShell (0 ok) */
 int vn_version_newer(const char *a, const char *b);
+VnScreen *scr_updates_create(void);   /* Settings › Updates */
 /* QR code for text, drawn dark-on-white filling r (square) */
 void vn_qr(const char *text, AsRect r);
 
