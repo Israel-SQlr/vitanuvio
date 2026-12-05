@@ -177,14 +177,14 @@ static void folder_frame(VnScreen *s) {
         int on = library_toggle(m->id, m->type, m->name, m->poster);
         account_changed();
         g_local_version++;
-        if (on) vn_toast_ok("Added to My List"); else vn_toast("Removed from My List");
+        if (on) vn_toast_ok("Saved to Library"); else vn_toast("Removed from Library");
     }
     if (!f->n) {
         if (f->pending) as_spinner(as_cx(body), as_cy(body), AS_U(4), TH->text2);
         else as_empty(body, as_icon_folder, "This folder is empty", "Add catalogs to it in Settings \xE2\x80\xBA Collections", AS_NO_BTN, NULL);
     }
     if (input && as_pressed(AS_BACK)) vn_pop();
-    AsHint h[] = { { AS_CONFIRM, 0, "Open" }, { AS_SQUARE, 0, "My List" }, { AS_BACK, 0, "Back" } };
+    AsHint h[] = { { AS_CONFIRM, 0, "Open" }, { AS_SQUARE, 0, "Save" }, { AS_BACK, 0, "Back" } };
     as_hints(as_frame_hints(), f->n ? h : &h[2], f->n ? 3 : 1);
 }
 

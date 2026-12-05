@@ -18,29 +18,52 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/power.h>
 #include <psp2/sysmodule.h>
-/* Larger newlib heap: stream cache, JSON, artwork. */
-int _newlib_heap_size_user = 160 * 1024 * 1024;
-/* Heap for the system libc, which SceAvPlayer allocates from (finding from Cutscene, MIT). */
+/* Memory, as in Cutscene (dadcapgamer, MIT), which runs SceAvPlayer beside an Astro UI on
+ * real hardware: a 64 MB newlib heap (VitaNuvio's stream cache is 8 MB) and a 16 MB heap for
+ * the system libc that SceAvPlayer allocates from. 1.0.0-beta.2 asked for 160 + 16 MB in
+ * extended-memory mode, which the Vita refused at launch by restarting. */
+unsigned int _newlib_heap_size_user = 64 * 1024 * 1024;
 unsigned int sceLibcHeapSize __attribute__((used)) = 16 * 1024 * 1024;
 #endif
 
+/* Start-up log: each step is appended and closed straight away, so the file shows how far
+ * the last launch got even if it never finished (DATA_DIR/boot.log, rewritten every launch). */
+static void boot_log(const char *step) {
+    static int first = 1;
+    char path[256];
+    snprintf(path, sizeof path, "%s/boot.log", DATA_DIR);
+    if (first) ensure_dir(DATA_DIR);
+    FILE *f = fopen(path, first ? "w" : "a");
+    first = 0;
+    if (!f) return;
+    fprintf(f, "%llu %s\n", (unsigned long long)now_ms(), step);
+    fclose(f);
+}
+
 static void startup(void) {
     ensure_dir(DATA_DIR);
+    boot_log("net");
     if (net_init() != 0) vn_toast_err("Network unavailable. Check Wi-Fi");
+    boot_log("jobs + images");
     jobs_init(4);
     img_init();
+    boot_log("settings");
     settings_load();
     vn_apply_appearance();
     coll_load();
+    boot_log("library");
     progress_load();
     library_load();
     watched_load();
+    boot_log("add-ons + account");
     reg_load();
     account_init();
     vn_text_init();
+    boot_log("player");
     pl_global_init();
     if (!net_is_connected()) vn_toast_err("Not connected to Wi-Fi");
     vn_push(scr_main_create());
+    if (vn_setting_on("update.auto", 1) && net_is_connected()) up_check(1);   /* quiet unless there's news */
 }
 
 static void tick(void) {
@@ -140,9 +163,12 @@ int main(int argc, char **argv) {
     scePowerSetGpuXbarClockFrequency(166);
     sceSysmoduleLoadModule(SCE_SYSMODULE_AVPLAYER);
 #endif
+    boot_log("start " VN_VERSION);
     AsAppConfig cfg = { .title = "VitaNuvio", .mode = AS_MODE_DUSK, .accent = AS_ACCENT_IRIS };
-    if (!as_app_init(&cfg)) return 1;
+    if (!as_app_init(&cfg)) { boot_log("as_app_init FAILED"); return 1; }
+    boot_log("ui ready");
     startup();
+    boot_log("main screen");
 #ifndef __vita__
     if (getenv("VN_DEMO_PLAYER")) {   /* screenshots of the player without a stream add-on */
         static char *hn[1], *hv[1];
@@ -168,9 +194,11 @@ int main(int argc, char **argv) {
         _exit(0);   /* skip teardown of in-flight requests */
     }
 #endif
+    int frames = 0;
     while (!vn_should_exit() && as_frame_begin()) {
         tick();
         as_frame_end();
+        if (++frames == 120) boot_log("running");
     }
     progress_save();
     pl_close();

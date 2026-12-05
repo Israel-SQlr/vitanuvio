@@ -1,5 +1,5 @@
 /* Details (Aurora): the title's artwork fills the screen behind poster, name,
- * facts and synopsis, with Play and My List. Series add a season picker and an
+ * facts and synopsis, with Play and Library. Series add a season picker and an
  * episode shelf; moving down slides the page up to them. */
 #include "vn.h"
 #include "account.h"
@@ -212,8 +212,8 @@ static void toggle_library(Details *d) {
     int on = library_toggle(d->id, d->type, cur_name(d), cur_poster(d));
     account_changed();
     g_local_version++;
-    if (on) vn_toast_ok("Added to My List");
-    else vn_toast("Removed from My List");
+    if (on) vn_toast_ok("Saved to Library");
+    else vn_toast("Removed from Library");
 }
 
 static void primary_label(Details *d, char *out, size_t n) {
@@ -343,7 +343,7 @@ static void details_frame(VnScreen *s) {
     primary_label(d, plabel, sizeof(plabel));
     int inlib = library_has(d->id);
     AsButtonSpec play = { plabel, as_icon_play, AS_NO_BTN, AS_BTN_PRIMARY, d->state == ST_LOADING && strcmp(d->type, "movie") != 0, false };
-    AsButtonSpec lib = { inlib ? "In My List" : "My List", inlib ? as_icon_heart_fill : as_icon_heart, AS_NO_BTN, AS_BTN_SECONDARY, false, false };
+    AsButtonSpec lib = { inlib ? "In Library" : "Add to Library", inlib ? as_icon_heart_fill : as_icon_heart, AS_NO_BTN, AS_BTN_SECONDARY, false, false };
     AsRect b1 = as_rect(x, y, as_button_w(&play), AS_H_BUTTON);
     AsRect b2 = as_rect(as_right(b1) + AS_U(2), y, as_button_w(&lib), AS_H_BUTTON);
     if (as_button(as_id("vn.det.play"), b1, &play, d->zone == Z_ACTIONS && d->action == 0) == AS_G_TAP) { d->zone = Z_ACTIONS; d->action = 0; do_primary(d); }
@@ -401,7 +401,7 @@ static void details_frame(VnScreen *s) {
     if (d->zone == Z_EPISODES) { h[nh++] = (AsHint){ AS_L, AS_R, "Season" }; h[nh++] = (AsHint){ AS_CONFIRM, 0, "Play episode" }; }
     else if (d->zone == Z_SEASONS) h[nh++] = (AsHint){ AS_CONFIRM, 0, "Episodes" };
     else h[nh++] = (AsHint){ AS_CONFIRM, 0, d->action == 0 ? "Play" : "Select" };
-    h[nh++] = (AsHint){ AS_SQUARE, 0, inlib ? "Remove from My List" : "Add to My List" };
+    h[nh++] = (AsHint){ AS_SQUARE, 0, inlib ? "Remove from Library" : "Add to Library" };
     h[nh++] = (AsHint){ AS_BACK, 0, "Back" };
     as_hints(as_frame_hints(), h, nh);
 }

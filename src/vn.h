@@ -113,7 +113,7 @@ VnScreen *scr_player_create(const StreamList *streams, int index, const PlayCtx 
 void vn_back_title(AsRect bar, const char *title, const char *meta); /* "○ title · meta" top bar */
 void vn_status(float right, float cy);   /* clock + battery % + battery icon */
 
-#define VN_VERSION "1.0.0-beta.2"
+#define VN_VERSION "1.0.0-beta.4"
 #define VN_AUTHOR "Israel Sekhwela"
 #define VN_REPO_URL "https://github.com/Israel-SQlr/vitanuvio"
 #define VN_DONATE_URL "https://paypal.me/IsraelSQlr"
@@ -148,6 +148,23 @@ typedef struct {
 int vn_home_catalogs(HomeCat *out, int max);
 void vn_home_save(const HomeCat *cats, int n);
 int vn_setting_on(const char *key, int def);    /* "1"/"0" settings */
+
+/* ---------------- updates (GitHub releases) ---------------- */
+typedef enum { UP_IDLE, UP_CHECKING, UP_CURRENT, UP_AVAILABLE, UP_FAILED, UP_DOWNLOADING, UP_READY, UP_DL_FAILED } UpState;
+void up_check(int quiet);           /* ask GitHub for the newest release (quiet: no toast unless newer) */
+void up_download(void);             /* fetch the newest VPK to up_file() and verify it */
+UpState up_state(void);
+const char *up_latest(void);        /* newest tag, e.g. "v1.0.0-beta.4" ("" unknown) */
+const char *up_notes(void);         /* its release notes (markdown-ish) */
+long up_size(void);                 /* its VPK size in bytes */
+long up_downloads(void);            /* total downloads across releases, -1 unknown */
+int up_counts_stale(void);          /* the count is the last one seen, not fresh */
+const char *up_message(void);       /* last error */
+const char *up_file(void);          /* where the downloaded VPK is saved */
+int up_launch_installer(void);      /* save state and open VitaShell (0 ok) */
+int vn_version_newer(const char *a, const char *b);
+/* QR code for text, drawn dark-on-white filling r (square) */
+void vn_qr(const char *text, AsRect r);
 
 /* the root screen's tabs */
 enum { TAB_HOME, TAB_SEARCH, TAB_LIST, TAB_SETTINGS, TAB_COUNT };

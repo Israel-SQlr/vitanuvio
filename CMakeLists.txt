@@ -35,13 +35,14 @@ set(VN_SRC
   src/scr_main.c src/scr_details.c src/scr_streams.c src/scr_player.c
   src/core/common.c src/core/json.c src/core/addon.c src/core/store.c src/core/jobs.c
   src/core/sync.c src/core/reader.c src/core/audio_boost.c src/core/subs.c src/core/collections.c
-  src/scr_settings.c src/scr_folder.c)
+  src/scr_settings.c src/scr_folder.c src/update.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/deps/qrcodegen/c/qrcodegen.c)
 
 if(ASTRO_DESKTOP)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
   add_executable(vitanuvio ${VN_SRC} src/platform/net_desktop.c)
-  target_include_directories(vitanuvio PRIVATE src src/core)
+  target_include_directories(vitanuvio PRIVATE src src/core deps/qrcodegen/c)
   target_compile_definitions(vitanuvio PRIVATE DATA_DIR="./vn-data")
   target_compile_options(vitanuvio PRIVATE -O1 -g -Wall -Wno-unused-parameter -Wno-missing-field-initializers)
   target_link_libraries(vitanuvio astro webpdec PkgConfig::CURL pthread)
@@ -49,11 +50,11 @@ if(ASTRO_DESKTOP)
 endif()
 
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
-set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")   # extended memory mode
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--defsym,__sce_headroom=0x2000")
+# as Cutscene: keep sceLibcHeapSize in the binary so the loader sees it
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--defsym,__sce_headroom=0x2000 -Wl,--undefined=sceLibcHeapSize")
 
 add_executable(vitanuvio ${VN_SRC} src/platform/net_vita.c src/core/setjmp_compat.S)
-target_include_directories(vitanuvio PRIVATE src src/core)
+target_include_directories(vitanuvio PRIVATE src src/core deps/qrcodegen/c)
 target_compile_options(vitanuvio PRIVATE -O2 -Wall -Wno-unused-parameter -Wno-missing-field-initializers -Wno-format-truncation -fsigned-char)
 # setjmp_compat.S must win over newlib's setjmp (old prebuilt libs use a 92-byte jmp_buf)
 target_link_libraries(vitanuvio astro webpdec
@@ -70,4 +71,4 @@ list(APPEND VPK_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE assets/LICENSE-VitaNuvio.txt
   ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md assets/THIRD_PARTY_NOTICES-VitaNuvio.md
   ${WEBP_DIR}/COPYING assets/LICENSE-libwebp.txt)
-astro_create_vpk(VitaNuvio.vpk VNUV00001 VitaNuvio 01.01 eboot.bin ${VPK_FILES})
+astro_create_vpk(VitaNuvio.vpk VNUV00001 VitaNuvio 01.03 eboot.bin ${VPK_FILES})

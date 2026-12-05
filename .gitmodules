@@ -4,3 +4,6 @@
 [submodule "deps/libwebp"]
 	path = deps/libwebp
 	url = https://github.com/webmproject/libwebp.git
+[submodule "deps/qrcodegen"]
+	path = deps/qrcodegen
+	url = https://github.com/nayuki/QR-Code-generator.git

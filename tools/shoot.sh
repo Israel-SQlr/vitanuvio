@@ -24,7 +24,7 @@ TAG=$(gh api "repos/Israel-SQlr/vitanuvio/releases?per_page=1" --jq '.[0].tag_na
 printf '{"about.downloads":"%s","about.latest":"%s"}\n' "$DL" "$TAG" > "$RUN/vn-data/settings.json"
 shot() {   # name, env...
   name="$1"; shift
-  ( cd "$RUN" && env ASTRO_SHOT=1 ASTRO_ASSETS="$ASSETS" VN_ICON="$ROOT/sce_sys/icon0.png" "$@" perl -e 'alarm 90; exec @ARGV' "$BIN" ) | sed "s/^/[$name] /"
+  ( cd "$RUN" && env ASTRO_SHOT=1 VN_NO_UPDATE_CHECK=1 ASTRO_ASSETS="$ASSETS" VN_ICON="$ROOT/sce_sys/icon0.png" "$@" perl -e 'alarm 90; exec @ARGV' "$BIN" ) | sed "s/^/[$name] /"
 }
 # Home: the pinned collection, then the catalog rows; save four titles to My List; open one
 shot home VN_SHOTS="700:../01_home.png 760:../02_home_rows.png 1100:../03_details_movie.png" \
@@ -37,7 +37,7 @@ shot series VN_SHOTS="1250:../05_details_series.png 1400:../06_details_episodes.
 shot discover VN_TAB=1 VN_SHOTS="700:../08_discover.png 760:../09_discover_genre.png 1100:../10_discover_filtered.png 1160:../11_discover_grid.png" \
   VN_KEYS="710:down 720:right 730:right 740:confirm 770:down 780:down 790:down 800:confirm 1110:down"
 shot search VN_TAB=1 VN_TEXT="star wars" VN_SHOTS="700:../12_search_results.png" VN_KEYS="100:confirm 400:down"
-shot mylist VN_TAB=2 VN_SHOTS="400:../13_my_list.png"
+shot library VN_TAB=2 VN_SHOTS="400:../13_library.png 500:../13b_library_movies.png 600:../13c_library_sort.png" VN_KEYS="420:right 425:confirm 530:right 535:right 540:right 545:confirm"
 # Settings and its pages
 shot settings VN_TAB=3 VN_SHOTS="200:../14_settings.png"
 shot account VN_TAB=3 VN_SHOTS="300:../15_settings_account.png" VN_KEYS="210:confirm"
@@ -47,8 +47,17 @@ shot colls VN_TAB=3 VN_SHOTS="300:../17_settings_collections.png 420:../18_setti
 shot home_rows VN_TAB=3 VN_SHOTS="400:../20_settings_home.png" VN_KEYS="210:down 215:down 220:down 225:confirm"
 shot player_set VN_TAB=3 VN_SHOTS="300:../21_settings_player.png" VN_KEYS="210:down 215:down 220:down 225:down 230:confirm"
 shot look VN_TAB=3 VN_SHOTS="300:../22_settings_appearance.png" VN_KEYS="210:down 215:down 220:down 225:down 230:down 235:confirm"
-shot about VN_TAB=3 VN_SHOTS="700:../23_settings_about.png" VN_KEYS="210:down 215:down 220:down 225:down 230:down 235:down 240:confirm"
+shot updates VN_TAB=3 VN_SHOTS="700:../27_settings_updates.png" VN_KEYS="210:down 215:down 220:down 225:down 230:down 235:down 240:confirm"
+shot donate VN_TAB=3 VN_SHOTS="300:../28_settings_support.png" VN_KEYS="210:down 215:down 220:down 225:down 230:down 235:down 240:down 245:confirm"
+shot about VN_TAB=3 VN_SHOTS="700:../23_settings_about.png" VN_KEYS="210:down 215:down 220:down 225:down 230:down 235:down 240:down 245:down 250:confirm"
 # Player: controls, then the right stick (volume, brightness)
 shot player VN_DEMO_PLAYER=1 VN_PLAYER_AT=1500 VN_PLAYER_PAUSED=1 \
   VN_SHOTS="200:../24_player.png 260:../25_player_volume.png 360:../26_player_brightness.png" \
   VN_KEYS="210:rup 220:rup 230:rup 240:rup 300:rleft 310:rleft 320:rleft 330:rleft 340:rleft"
+# Stream quality limited to 480p (Settings > Player > Stream quality)
+python3 - "$RUN/vn-data/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d["player.maxq"] = "480"; json.dump(d, open(p, "w"))
+PY
+shot lowq VN_SHOTS="1600:../29_streams_480p.png" \
+  VN_KEYS="700:down 730:down 760:down 830:right 900:confirm 1260:down 1290:right 1300:right 1450:confirm"

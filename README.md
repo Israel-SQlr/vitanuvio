@@ -31,10 +31,10 @@
   and no web views.
 - **Stremio add-ons:** install any add-on by its `manifest.json` or `stremio://` link. Catalogs,
   details, streams and subtitles all come from your add-ons. Cinemeta is installed by default.
-- **Nuvio account sync:** sign in with your Nuvio account to sync watch progress, My List,
+- **Nuvio account sync:** sign in with your Nuvio account to sync watch progress, your Library,
   watched history, collections and add-ons with Nuvio on your other devices. Profiles are supported.
 - **Home:** the focused title's artwork fills the screen behind its synopsis, with rows for your
-  collections, Continue Watching, My List and every catalog, in the order you choose.
+  collections, Continue Watching, Library and every catalog, in the order you choose.
 - **Discover:** under Search, browse any catalog by type, catalog and genre in an endless poster
   grid, just like the Nuvio app. Or search every add-on at once.
 - **Collections:** Nuvio collections appear as rows of folders on Home. Create, rename, pin and
@@ -57,8 +57,15 @@
   - Picture size: Fit, Fill, Stretch, 16:9 or 4:3.
 - **Next episode:** an "Up next" card near the end, then auto-play of the next episode from the
   same add-on (can be turned off).
+- **Library:** everything you've saved, synced with your Nuvio library, in tabs by type (All,
+  Movies, Series) with sorting and a watched filter, like the Nuvio app.
 - **Settings:** account, add-ons, collections, Home rows, player defaults, appearance (theme,
   accent colour, clock) and an About page with the version and download count.
+- **Stream quality:** limit streams to 480p or 360p for smooth playback on slow Wi-Fi.
+- **In-app updates:** VitaNuvio checks GitHub at start-up (or when you ask), downloads and checks
+  the new VPK, then opens VitaShell so you can install it with one press.
+- **Support page:** donate with PayPal by scanning a QR code with your phone, or open
+  paypal.me/IsraelSQlr in the browser.
 - **Full touch and button support:** every action works with either, and tapping a button hint
   presses that button. The battery percentage is always in the top bar.
 
@@ -71,10 +78,12 @@
 | ![Details](docs/screenshots/03_details_movie.png) | ![Series](docs/screenshots/05_details_series.png) |
 | ![Episodes](docs/screenshots/06_details_episodes.png) | ![Streams grouped by add-on](docs/screenshots/07_streams.png) |
 | ![Player](docs/screenshots/24_player.png) | ![Volume on the right stick](docs/screenshots/25_player_volume.png) |
-| ![Search](docs/screenshots/12_search_results.png) | ![My List](docs/screenshots/13_my_list.png) |
+| ![Search](docs/screenshots/12_search_results.png) | ![Library](docs/screenshots/13_library.png) |
 | ![Settings](docs/screenshots/14_settings.png) | ![Collections](docs/screenshots/17_settings_collections.png) |
 | ![Folder editor](docs/screenshots/19_settings_folder.png) | ![Home screen rows](docs/screenshots/20_settings_home.png) |
 | ![Player settings](docs/screenshots/21_settings_player.png) | ![About](docs/screenshots/23_settings_about.png) |
+| ![Updates](docs/screenshots/27_settings_updates.png) | ![Support with PayPal](docs/screenshots/28_settings_support.png) |
+| ![Streams limited to 480p](docs/screenshots/29_streams_480p.png) | |
 
 <sub>Screenshots are rendered by the app itself at the Vita's 960 × 544 resolution. The stream
 add-ons shown are local test fixtures.</sub>
@@ -90,7 +99,8 @@ You need a PS Vita or PS TV running homebrew-enabled firmware (HENkaku / Ensō) 
    HENkaku settings.
 4. Launch **VitaNuvio** from the LiveArea.
 
-**Updating:** install the new VPK over the old one. Your add-ons, sign-in, My List, collections,
+**Updating:** open Settings › Updates, download the new version and choose Install update, or
+install the new VPK over the old one yourself. Your add-ons, sign-in, Library, collections,
 settings and history are kept in `ux0:data/NuvioVita`. Settings › About tells you when a newer
 release is out.
 
@@ -118,7 +128,7 @@ files that aren't UTF-8.
 | ✕ | Open / select | Show controls, press the focused control |
 | ○ | Back | Hide controls, then exit |
 | Right stick | | Up / down: volume · left / right: brightness |
-| □ | Add to / remove from My List | Play / pause |
+| □ | Save to / remove from Library | Play / pause |
 | △ | Options | Audio boost (or play the next episode near the end) |
 | L / R | Switch tabs, add-ons or seasons | Skip back / forward (10 s by default) |
 | D-pad / stick | Move | Move between seek bar, controls and options |
@@ -176,7 +186,8 @@ VitaNuvio is free and always will be. If it brings your Vita back to life and yo
 you can donate through PayPal:
 
 <p align="center">
-  <a href="https://paypal.me/IsraelSQlr"><img src="https://img.shields.io/badge/Donate-PayPal-0070ba?style=for-the-badge&logo=paypal&logoColor=white" alt="Donate with PayPal"></a>
+  <a href="https://paypal.me/IsraelSQlr"><img src="https://img.shields.io/badge/Donate-PayPal-0070ba?style=for-the-badge&logo=paypal&logoColor=white" alt="Donate with PayPal"></a><br>
+  <a href="https://paypal.me/IsraelSQlr">paypal.me/IsraelSQlr</a>
 </p>
 
 Donations help support my family and fund new features, bug fixes and testing on real hardware.
@@ -208,6 +219,7 @@ VitaNuvio stands on the work of many people:
 - **[libwebp](https://chromium.googlesource.com/webm/libwebp)** by Google: WebP artwork decoding.
 - **[stb_image](https://github.com/nothings/stb)** by Sean Barrett, and
   **[NanoSVG](https://github.com/memononen/nanosvg)** by Mikko Mononen.
+- **[QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library)** by Project Nayuki.
 - **[Figtree](https://github.com/erikdkennedy/figtree)** typeface by Erik Kennedy, and
   **[Mage Icons](https://mageicons.com)**.
 

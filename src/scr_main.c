@@ -1,8 +1,8 @@
-/* Main screen: shoulder tabs Home · Search · My List · Add-ons · Account.
+/* Main screen: shoulder tabs Home · Search · Library · Settings.
  *
  * Home (Cinema): the focused title's artwork fills the top of the screen behind
  * its name and synopsis; below, one shelf of posters per row (Continue
- * Watching, My List, then every add-on catalog). Up / Down (or a vertical
+ * Watching, Library, then every add-on catalog). Up / Down (or a vertical
  * swipe) moves between rows. Search shows the same rows for a query. */
 #include "vn.h"
 #include "account.h"
@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define MAX_ROWS   40
 #define POSTER_W   104
@@ -23,7 +24,7 @@
 #define SHELF_VIS  (896.0f / (POSTER_W + POSTER_GAP))
 
 enum { T_HOME = TAB_HOME, T_SEARCH = TAB_SEARCH, T_LIST = TAB_LIST, T_SETTINGS = TAB_SETTINGS, T_COUNT = TAB_COUNT };
-static const char *const TABS[T_COUNT] = { "Home", "Search", "My List", "Settings" };
+static const char *const TABS[T_COUNT] = { "Home", "Search", "Library", "Settings" };
 
 typedef enum { ROW_LOADING, ROW_READY, ROW_FAILED } RowState;
 typedef enum { ROWK_CATALOG, ROWK_CONTINUE, ROWK_LIBRARY, ROWK_COLLECTION } RowKind;
@@ -81,8 +82,11 @@ typedef struct {
     int search_zone;        /* 0 field, 1 rows */
     /* hero cross-fade */
     char hero_key[256];
-    /* My List */
+    /* Library */
     AsGrid grid;
+    int lib_tab;            /* 0 all, then one per content type */
+    int lib_zone;           /* 0 tabs + filters, 1 grid */
+    int lib_chip;
     int coll_version;
     Discover disc;
     VnChoice choice;
@@ -188,7 +192,7 @@ static void build_library_row(Row *r) {
     const LibraryItem *items[60];
     int n = library_list(items, 60);
     memset(r, 0, sizeof(*r));
-    r->title = xstrdup("My List");
+    r->title = xstrdup("Library");
     r->kind = ROWK_LIBRARY;
     r->state = ROW_READY;
     if (n == 0) return;
@@ -365,7 +369,7 @@ static void toggle_list(const MetaPreview *p) {
     account_changed();
     g_local_version++;
     char msg[300];
-    snprintf(msg, sizeof(msg), on ? "Added %s to My List" : "Removed %s from My List", p->name ? p->name : "it");
+    snprintf(msg, sizeof(msg), on ? "Saved %s to Library" : "Removed %s from Library", p->name ? p->name : "it");
     if (on) vn_toast_ok(msg);
     else vn_toast(msg);
 }
@@ -837,20 +841,108 @@ static void tab_search(Main *m, bool input) {
     }
 }
 
-/* ------------------------------------------------------------------ my list */
+/* ------------------------------------------------------------------ library
+ * Saved titles (synced with the Nuvio library when signed in), split into tabs by type as
+ * in the Nuvio app, with sorting and a watched filter. */
+
+static const char *const LIB_SORT[] = { "Newest first", "Oldest first", "Title A\xE2\x80\x93Z", "Title Z\xE2\x80\x93" "A" };
+static const char *const LIB_FILTER[] = { "All", "Unwatched", "Watched" };
+#define MAX_LIB_TYPES 8
+
+static int lib_setting(const char *k, int n) { const char *v = settings_get(k); return v ? AS_CLAMP(atoi(v), 0, n - 1) : 0; }
+
+static int lib_title_cmp(const void *a, const void *b) {
+    const LibraryItem *x = *(const LibraryItem *const *)a, *y = *(const LibraryItem *const *)b;
+    return strcasecmp(x->name ? x->name : "", y->name ? y->name : "");
+}
 
 static void tab_list(Main *m, bool input) {
-    const LibraryItem *items[300];
-    int n = library_list(items, 300);
+    const LibraryItem *all[300];
+    int n_all = library_list(all, 300);   /* newest first */
     AsRect body = as_frame_body();
     bool signed_in = account_signed_in();
-    if (input && signed_in && as_pressed(AS_TRIANGLE)) { account_sync_now(); vn_toast("Syncing My List with Nuvio\xE2\x80\xA6"); }
-    if (signed_in) {   /* where the list comes from */
-        AsRect st = as_cut_top(&body, AS_U(4));
+    int sort = lib_setting("library.sort", 4), filter = lib_setting("library.filter", 3);
+
+    /* tabs: All, Movies, Series, then any other types in the library */
+    const char *types[MAX_LIB_TYPES];
+    int counts[MAX_LIB_TYPES + 1] = { 0 }, nt = 0;
+    static const char *const PREF[] = { "movie", "series" };
+    for (int p = 0; p < 2; p++)
+        for (int i = 0; i < n_all; i++)
+            if (all[i]->type && !strcmp(all[i]->type, PREF[p])) { types[nt++] = PREF[p]; break; }
+    for (int i = 0; i < n_all && nt < MAX_LIB_TYPES; i++) {
+        const char *t = all[i]->type ? all[i]->type : "other";
+        int dup = 0;
+        for (int k = 0; k < nt; k++) if (!strcmp(types[k], t)) dup = 1;
+        if (!dup) types[nt++] = t;
+    }
+    for (int i = 0; i < n_all; i++) {
+        counts[0]++;
+        for (int k = 0; k < nt; k++) if (all[i]->type && !strcmp(all[i]->type, types[k])) counts[k + 1]++;
+    }
+    m->lib_tab = AS_CLAMP(m->lib_tab, 0, nt);
+    const char *want = m->lib_tab ? types[m->lib_tab - 1] : NULL;
+
+    /* this tab's items, filtered and sorted */
+    const LibraryItem *items[300];
+    int n = 0;
+    for (int i = 0; i < n_all; i++) {
+        if (want && (!all[i]->type || strcmp(all[i]->type, want))) continue;
+        int w = watched_has(all[i]->id, -1, -1);
+        if ((filter == 1 && w) || (filter == 2 && !w)) continue;
+        items[n++] = all[i];
+    }
+    if (sort == 1) for (int i = 0; i < n / 2; i++) { const LibraryItem *t = items[i]; items[i] = items[n - 1 - i]; items[n - 1 - i] = t; }
+    else if (sort >= 2) {
+        qsort(items, (size_t)n, sizeof items[0], lib_title_cmp);
+        if (sort == 3) for (int i = 0; i < n / 2; i++) { const LibraryItem *t = items[i]; items[i] = items[n - 1 - i]; items[n - 1 - i] = t; }
+    }
+
+    /* input: tabs and filter chips on top, the grid below */
+    int nchips = nt + 1 + 2;   /* tabs, sort, filter */
+    if (input) {
+        if (signed_in && as_pressed(AS_TRIANGLE)) { account_sync_now(); vn_toast("Syncing your Library with Nuvio\xE2\x80\xA6"); }
+        if (m->lib_zone == 0) {
+            if (as_nav(AS_LEFT) && m->lib_chip > 0) m->lib_chip--;
+            if (as_nav(AS_RIGHT) && m->lib_chip < nchips - 1) m->lib_chip++;
+            if (as_nav(AS_DOWN) && n) { m->lib_zone = 1; input = false; }
+            else if (as_pressed(AS_CONFIRM)) {
+                if (m->lib_chip <= nt) { m->lib_tab = m->lib_chip; memset(&m->grid, 0, sizeof m->grid); }
+                else if (m->lib_chip == nt + 1) vn_choice_open(&m->choice, "Sort by", LIB_SORT, 4, sort, 4);
+                else vn_choice_open(&m->choice, "Show", LIB_FILTER, 3, filter, 5);
+            }
+        } else if (as_nav(AS_UP) && m->grid.index < 7) { m->lib_zone = 0; m->lib_chip = m->lib_tab; input = false; }
+    }
+    if (!n && m->lib_zone == 1) m->lib_zone = 0;
+    m->lib_chip = AS_CLAMP(m->lib_chip, 0, nchips - 1);
+
+    /* chip row */
+    AsRect row = as_cut_top(&body, AS_H_CHIP);
+    as_cut_top(&body, AS_U(1));
+    float x = row.x;
+    for (int k = 0; k <= nt; k++) {
+        char lab[48];
+        snprintf(lab, sizeof lab, "%s  %d", k ? vn_type_label(types[k - 1]) : "All", counts[k]);
+        float w = as_chip_w(lab);
+        if (as_chip(as_idx(as_id("vn.lib.tab"), k), as_rect(x, row.y, w, AS_H_CHIP), lab, k == m->lib_tab, m->lib_zone == 0 && m->lib_chip == k) == AS_G_TAP) {
+            m->lib_tab = k; m->lib_chip = k; m->lib_zone = 0; memset(&m->grid, 0, sizeof m->grid);
+        }
+        x += w + AS_U(1);
+    }
+    /* sort + filter, right-aligned */
+    float wf = as_chip_w(LIB_FILTER[filter]) + AS_U(3), ws = as_chip_w(LIB_SORT[sort]) + AS_U(3);
+    AsRect rf = as_rect(as_right(row) - wf, row.y, wf, AS_H_CHIP), rs = as_rect(rf.x - AS_U(1) - ws, row.y, ws, AS_H_CHIP);
+    if (as_chip(as_id("vn.lib.sort"), rs, LIB_SORT[sort], false, m->lib_zone == 0 && m->lib_chip == nt + 1) == AS_G_TAP) { m->lib_chip = nt + 1; vn_choice_open(&m->choice, "Sort by", LIB_SORT, 4, sort, 4); }
+    if (as_chip(as_id("vn.lib.filter"), rf, LIB_FILTER[filter], filter != 0, m->lib_zone == 0 && m->lib_chip == nt + 2) == AS_G_TAP) { m->lib_chip = nt + 2; vn_choice_open(&m->choice, "Show", LIB_FILTER, 3, filter, 5); }
+    as_icon_chevron_down(as_right(rs) - AS_U(2), as_cy(rs), AS_U(2), TH->text2);
+    as_icon_chevron_down(as_right(rf) - AS_U(2), as_cy(rf), AS_U(2), TH->text2);
+
+    /* where it comes from */
+    if (signed_in) {
+        AsRect st = as_cut_top(&body, AS_U(3));
         char line[200];
         SyncState ss = account_sync_state();
-        snprintf(line, sizeof line, "%d title%s  \xC2\xB7  synced with Nuvio (%s)%s", n, n == 1 ? "" : "s",
-                 account_profile_name() ? account_profile_name() : "Main",
+        snprintf(line, sizeof line, "Synced with your Nuvio library (%s)%s", account_profile_name() ? account_profile_name() : "Main",
                  ss == SYNC_RUNNING ? "  \xC2\xB7  syncing\xE2\x80\xA6" : ss == SYNC_ERROR ? "  \xC2\xB7  last sync failed" : "");
         as_icon_refresh(st.x + AS_U(1), as_cy(st), AS_U(2), ss == SYNC_ERROR ? TH->danger : TH->text3);
         as_txt_mid(AS_T_META, line, as_rect(st.x + AS_U(3), st.y, st.w, st.h), TH->text2, AS_AL_LEFT);
@@ -858,9 +950,10 @@ static void tab_list(Main *m, bool input) {
     }
     if (!n) {
         if (signed_in && account_sync_state() == SYNC_RUNNING) as_spinner(as_cx(body), as_cy(body), AS_U(4), TH->text2);
-        else as_empty(body, as_icon_heart, "Your list is empty",
-                      signed_in ? "Titles you save in Nuvio or here appear in this list. Press Square on any title to add it."
-                                : "Press Square on any title to save it. Sign in under Settings \xE2\x80\xBA Account to bring your Nuvio list.",
+        else if (n_all) as_empty(body, as_icon_list, "Nothing here", "Try another tab or filter", AS_NO_BTN, NULL);
+        else as_empty(body, as_icon_heart, "Your Library is empty",
+                      signed_in ? "Titles you save in Nuvio or here show up in your Library. Press Square on any title to save it."
+                                : "Press Square on any title to save it. Sign in under Settings \xE2\x80\xBA Account to bring your Nuvio library.",
                       AS_NO_BTN, NULL);
         return;
     }
@@ -868,8 +961,8 @@ static void tab_list(Main *m, bool input) {
     if (!mp) return;
     for (int i = 0; i < n; i++) mp[i] = (MetaPreview){ .id = items[i]->id, .type = items[i]->type, .name = items[i]->name, .poster = items[i]->poster };
     int lp = -1;
-    int r = vn_poster_grid(as_id("vn.list.grid"), body, mp, n, &m->grid, input, 7, &lp);
-    if (r >= 0) open_preview(&mp[r]);
+    int r = vn_poster_grid(as_id("vn.list.grid"), body, mp, n, &m->grid, input && m->lib_zone == 1, 7, &lp);
+    if (r >= 0) { m->lib_zone = 1; open_preview(&mp[r]); }
     else if (lp >= 0) toggle_list(&mp[lp]);
     free(mp);   /* the strings belong to the library */
 }
@@ -940,20 +1033,20 @@ static void main_frame(VnScreen *s) {
     switch (m->tab) {
     case T_HOME:
         h[nh++] = (AsHint){ AS_CONFIRM, 0, "Open" };
-        h[nh++] = (AsHint){ AS_SQUARE, 0, "My List" };
+        h[nh++] = (AsHint){ AS_SQUARE, 0, "Save" };
         h[nh++] = (AsHint){ AS_BACK, 0, "Quit" };
         break;
     case T_SEARCH:
         if (!m->search.query) {
             h[nh++] = (AsHint){ AS_CONFIRM, 0, m->disc.zone == 0 ? "Type" : m->disc.zone == 1 ? "Choose" : "Open" };
-            if (m->disc.zone == 2) h[nh++] = (AsHint){ AS_SQUARE, 0, "My List" };
+            if (m->disc.zone == 2) h[nh++] = (AsHint){ AS_SQUARE, 0, "Save" };
         } else if (m->search_zone == 0) h[nh++] = (AsHint){ AS_CONFIRM, 0, "Type" };
         else { h[nh++] = (AsHint){ AS_CONFIRM, 0, "Open" }; h[nh++] = (AsHint){ AS_TRIANGLE, 0, "New search" }; }
         h[nh++] = (AsHint){ AS_BACK, 0, "Back" };
         break;
     case T_LIST:
-        h[nh++] = (AsHint){ AS_CONFIRM, 0, "Open" };
-        h[nh++] = (AsHint){ AS_SQUARE, 0, "Remove" };
+        h[nh++] = (AsHint){ AS_CONFIRM, 0, m->lib_zone == 0 ? "Select" : "Open" };
+        if (m->lib_zone == 1) h[nh++] = (AsHint){ AS_SQUARE, 0, "Remove" };
         if (account_signed_in()) h[nh++] = (AsHint){ AS_TRIANGLE, 0, "Sync" };
         h[nh++] = (AsHint){ AS_BACK, 0, "Back" };
         break;
@@ -965,7 +1058,13 @@ static void main_frame(VnScreen *s) {
     as_hints(as_frame_hints(), h, nh);
 
     int c = vn_choice_frame(&m->choice);
-    if (c >= 0) disc_choose(m, m->choice.tag, c);
+    if (c >= 0 && m->choice.tag <= 3) disc_choose(m, m->choice.tag, c);
+    else if (c >= 0) {   /* Library sort (4) / filter (5) */
+        char v[8];
+        snprintf(v, sizeof v, "%d", c);
+        settings_set(m->choice.tag == 4 ? "library.sort" : "library.filter", v);
+        memset(&m->grid, 0, sizeof m->grid);
+    }
     run_dialog(m);
 }
 

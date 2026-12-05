@@ -28,6 +28,9 @@ typedef struct {
     int *items;             /* list indexes in the current group */
     int nitems;
     int zone;               /* 0 add-on tabs, 1 streams */
+    int maxq;               /* Settings › Player › Stream quality (0 any) */
+    int above_hidden;       /* streams dropped for being above it */
+    int none_low;           /* nothing at or below it: everything is shown */
     int autoplay;
     char *binge, *prev_addon;
 } Streams;
@@ -99,6 +102,28 @@ static void rebuild_labels(Streams *s) {
         free(title);
     }
     s->nlab = n;
+}
+
+/* Keep only streams at or below the chosen quality (unknown quality stays). If none are,
+ * keep everything and say so rather than show an empty list. */
+static void apply_quality(Streams *s) {
+    s->none_low = 0;
+    if (!s->maxq) return;
+    int low = 0, above = 0;
+    for (int i = 0; i < s->list.count; i++) {
+        int q = s->list.items[i].quality;
+        if (q > s->maxq) above++;
+        else if (q > 0) low++;
+    }
+    if (!above) return;
+    if (!low) { s->none_low = 1; return; }
+    int w = 0;
+    for (int i = 0; i < s->list.count; i++) {
+        if (s->list.items[i].quality > s->maxq) { stream_free_fields(&s->list.items[i]); continue; }
+        s->list.items[w++] = s->list.items[i];
+    }
+    s->above_hidden += s->list.count - w;
+    s->list.count = w;
 }
 
 static void start_index(Streams *s, int idx) {
@@ -189,6 +214,7 @@ static void stream_done(void *ud) {
         if (s->user_moved && s->sel.index < s->nitems) sel_url = xstrdup(s->list.items[s->items[s->sel.index]].url);
         streams_append(&s->list, &j->result);
         streams_sort(&s->list);
+        apply_quality(s);
         rebuild_labels(s);
         int idx = -1;
         if (sel_url) {
@@ -211,6 +237,7 @@ static const char *quality_text(int q) {
     if (q >= 1000) return "1080p";
     if (q >= 700) return "720p";
     if (q >= 400) return "480p";
+    if (q >= 300) return "360p";
     return NULL;
 }
 
@@ -286,6 +313,8 @@ static void streams_frame(VnScreen *sc) {
     if (loading && !total) snprintf(hd, sizeof(hd), "Finding streams");
     else snprintf(hd, sizeof(hd), "%d stream%s from %d add-on%s", total, total == 1 ? "" : "s", s->ngroups, s->ngroups == 1 ? "" : "s");
     if (loading) snprintf(trail, sizeof(trail), "%d of %d add-ons", s->done_jobs, s->total_jobs);
+    else if (s->none_low) snprintf(trail, sizeof(trail), "No %dp streams: showing all", s->maxq);
+    else if (s->above_hidden) snprintf(trail, sizeof(trail), "%d above %dp hidden", s->above_hidden, s->maxq);
     else if (s->list.hidden_unsupported) snprintf(trail, sizeof(trail), "%d hidden (torrents, external links)", s->list.hidden_unsupported);
     as_section(head, hd, trail);
     if (loading) as_spinner(head.x + as_txt_w(AS_T_HEADING, hd) + AS_U(3), as_cy(head), AS_U(2), TH->text2);
@@ -404,6 +433,8 @@ VnScreen *scr_streams_create(const PlayCtx *ctx, const char *binge, const char *
     playctx_copy(&s->ctx, ctx);
     s->autoplay = autoplay;
     s->zone = 1;
+    const char *mq = settings_get("player.maxq");
+    s->maxq = mq ? atoi(mq) : 0;
     s->binge = xstrdup(binge);
     s->prev_addon = xstrdup(addon);
     for (int i = 0; i < g_naddons; i++) {

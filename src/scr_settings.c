@@ -13,8 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { P_ACCOUNT, P_ADDONS, P_COLLECTIONS, P_COLLECTION, P_FOLDER, P_HOME, P_PLAYER, P_APPEARANCE, P_ABOUT, P_CREDITS };
-enum { DLG_NONE, DLG_SIGNOUT, DLG_REMOVE_ADDON, DLG_DELETE_COLL, DLG_DELETE_FOLDER };
+enum { P_ACCOUNT, P_ADDONS, P_COLLECTIONS, P_COLLECTION, P_FOLDER, P_HOME, P_PLAYER, P_APPEARANCE, P_ABOUT, P_CREDITS, P_UPDATES, P_DONATE };
+enum { DLG_NONE, DLG_SIGNOUT, DLG_REMOVE_ADDON, DLG_DELETE_COLL, DLG_DELETE_FOLDER, DLG_INSTALL };
 
 typedef struct {
     VnScreen base;
@@ -94,6 +94,15 @@ void vn_settings_tab(bool input) {
     for (int i = 0; i < n; i++) shown += cats[i].visible;
     snprintf(home, sizeof home, "%d of %d catalogs shown", shown, n);
     snprintf(ver, sizeof ver, "Version %s  \xC2\xB7  by %s", VN_VERSION, VN_AUTHOR);
+    char upd[120];
+    switch (up_state()) {
+    case UP_AVAILABLE: snprintf(upd, sizeof upd, "%s is available: download it here", up_latest()); break;
+    case UP_READY: snprintf(upd, sizeof upd, "%s downloaded, ready to install", up_latest()); break;
+    case UP_DOWNLOADING: snprintf(upd, sizeof upd, "Downloading %s\xE2\x80\xA6", up_latest()); break;
+    case UP_CHECKING: snprintf(upd, sizeof upd, "Checking for updates\xE2\x80\xA6"); break;
+    case UP_CURRENT: snprintf(upd, sizeof upd, "You're on the latest version (%s)", VN_VERSION); break;
+    default: snprintf(upd, sizeof upd, "Check for a newer version of VitaNuvio"); break;
+    }
     AsRowSpec rows[] = {
         { as_icon_user, "Account", acc, NULL, AS_ACC_CHEVRON },
         { as_icon_grid, "Add-ons", add, NULL, AS_ACC_CHEVRON },
@@ -101,9 +110,13 @@ void vn_settings_tab(bool input) {
         { as_icon_home, "Home screen", home, NULL, AS_ACC_CHEVRON },
         { as_icon_play, "Player", "Subtitles, skipping, auto-play, picture size", NULL, AS_ACC_CHEVRON },
         { as_icon_moon, "Appearance", "Theme, accent colour, clock", NULL, AS_ACC_CHEVRON },
+        { as_icon_download, "Updates", upd, NULL, AS_ACC_CHEVRON },
+        { as_icon_heart, "Support VitaNuvio", "Donate with PayPal: paypal.me/IsraelSQlr", NULL, AS_ACC_ICON },
         { as_icon_info, "About VitaNuvio", ver, NULL, AS_ACC_CHEVRON },
     };
-    static const int K[] = { P_ACCOUNT, P_ADDONS, P_COLLECTIONS, P_HOME, P_PLAYER, P_APPEARANCE, P_ABOUT };
+    rows[7].selected = up_state() == UP_AVAILABLE || up_state() == UP_READY;
+    rows[8].acc_icon = as_icon_heart_fill;
+    static const int K[] = { P_ACCOUNT, P_ADDONS, P_COLLECTIONS, P_HOME, P_PLAYER, P_APPEARANCE, P_UPDATES, P_DONATE, P_ABOUT };
     int r = vn_list(as_id("vn.settings.tab"), as_frame_body(), rows, (int)AS_LEN(rows), &g_tab_list, input, NULL);
     if (r >= 0) vn_push(page_create(K[r]));
 }
@@ -147,8 +160,8 @@ static void frame_account(Page *p) {
     as_txt(AS_T_TITLE, account_signed_in() ? "Your account" : "Nuvio account", left.x, y, TH->text, AS_AL_LEFT);
     y += as_txt_h(AS_T_TITLE) + AS_U(1);
     as_txt_wrap(AS_T_CALLOUT, account_signed_in()
-                ? "Watch progress, My List, collections and add-ons stay in step with Nuvio on your phone, TV and computer."
-                : "Sign in with your Nuvio account to sync watch progress, My List, collections and add-ons with your other devices.",
+                ? "Watch progress, Library, collections and add-ons stay in step with Nuvio on your phone, TV and computer."
+                : "Sign in with your Nuvio account to sync watch progress, Library, collections and add-ons with your other devices.",
                 left.x, y, left.w, TH->text2, AS_AL_LEFT, 6);
 
     if (!account_signed_in()) {
@@ -469,7 +482,7 @@ static void frame_home(Page *p) {
     if (!rows || !lab) { free(rows); free(lab); return; }
     rows[0] = (AsRowSpec){ as_icon_clock, "Continue Watching", NULL, NULL, AS_ACC_TOGGLE };
     rows[0].on = vn_setting_on("home.cw", 1);
-    rows[1] = (AsRowSpec){ as_icon_heart, "My List", NULL, NULL, AS_ACC_TOGGLE };
+    rows[1] = (AsRowSpec){ as_icon_heart, "Library", NULL, NULL, AS_ACC_TOGGLE };
     rows[1].on = vn_setting_on("home.mylist", 1);
     rows[2] = (AsRowSpec){ as_icon_folder, "Collections", NULL, NULL, AS_ACC_TOGGLE };
     rows[2].on = vn_setting_on("home.collections", 1);
@@ -533,6 +546,11 @@ static void frame_player(Page *p) {
     int bi = idx_of_int(BOOSTS, (int)AS_LEN(BOOSTS), bs ? atoi(bs) : 100, 0);
     char boost[16];
     snprintf(boost, sizeof boost, "%d%%", BOOSTS[bi]);
+    static const int QUAL[] = { 0, 480, 360 };
+    static const char *const QUAL_L[] = { "Any", "Up to 480p", "Up to 360p" };
+    const char *qs = settings_get("player.maxq");
+    int qi = idx_of_int(QUAL, 3, qs ? atoi(qs) : 0, 0);
+    const char *qdet = qi ? "Only streams at this quality or lower: smoother on slow Wi-Fi" : "Show streams of every quality";
     AsRowSpec rows[] = {
         { as_icon_next, "Auto-play next episode", "Start the next episode when one ends", NULL, AS_ACC_TOGGLE },
         { as_icon_chevron_right, "Skip back / forward", "The \xE2\x80\xB9 \xE2\x80\xBA buttons, L / R and double-tap", skip, AS_ACC_CYCLE },
@@ -540,10 +558,11 @@ static void frame_player(Page *p) {
         { as_icon_list, "Subtitle size", NULL, SIZES[zi], AS_ACC_CYCLE },
         { as_icon_display, "Default picture size", NULL, pl_aspect_name(ai), AS_ACC_CYCLE },
         { as_icon_volume, "Default audio boost", "Louder than the Vita's maximum", boost, AS_ACC_CYCLE },
+        { as_icon_wifi, "Stream quality", qdet, QUAL_L[qi], AS_ACC_CYCLE },
         { as_icon_sun, "Right stick", "Up / down: volume  \xC2\xB7  left / right: brightness", NULL, AS_ACC_NONE },
     };
     rows[0].on = vn_setting_on("player.autoplay", 1);
-    rows[6].disabled = true;
+    rows[7].disabled = true;
     int cyc = 0;
     int r = vn_list(as_id("vn.set.player"), as_frame_body(), rows, (int)AS_LEN(rows), &p->list, input, &cyc);
     int focus = p->list.index, d = r >= 0 ? 1 : cyc;
@@ -556,6 +575,7 @@ static void frame_player(Page *p) {
     case 3: snprintf(v, sizeof v, "%d", (zi + d + 3) % 3); settings_set("player.subsize", v); break;
     case 4: snprintf(v, sizeof v, "%d", (ai + d + PL_AR_COUNT) % PL_AR_COUNT); settings_set("player.aspect", v); break;
     case 5: { int nb = (int)AS_LEN(BOOSTS); snprintf(v, sizeof v, "%d", BOOSTS[(bi + d + nb) % nb]); settings_set("player.boost", v); break; }
+    case 6: snprintf(v, sizeof v, "%d", QUAL[(qi + d + 3) % 3]); settings_set("player.maxq", v); break;
     default: break;
     }
     if (input && as_pressed(AS_BACK)) vn_pop();
@@ -609,62 +629,6 @@ static void frame_appearance(Page *p) {
 
 /* ------------------------------------------------------------------ about */
 
-typedef struct { Page *p; long total; char latest[48]; int ok; } DlJob;
-
-static void dl_work(void *ud) {
-    DlJob *j = ud;
-    static const HttpHeader H[] = { { "User-Agent", "VitaNuvio" }, { "Accept", "application/vnd.github+json" } };
-    char *data = NULL;
-    size_t len = 0;
-    if (http_get("https://api.github.com/repos/Israel-SQlr/vitanuvio/releases?per_page=100", H, 2, &data, &len, 2 * 1024 * 1024) == 200 && data) {
-        JNode *r = json_parse(data, len);
-        if (r && r->type == J_ARR) {
-            j->ok = 1;
-            for (JNode *rel = r->child; rel; rel = rel->next) {
-                if (!j->latest[0] && json_str(rel, "tag_name") && !json_bool(rel, "draft", 0))
-                    snprintf(j->latest, sizeof j->latest, "%s", json_str(rel, "tag_name"));
-                JNode *as = json_arr(rel, "assets");
-                for (JNode *a = as ? as->child : NULL; a; a = a->next) j->total += (long)json_num(a, "download_count", 0);
-            }
-        }
-        json_free(r);
-    }
-    free(data);
-}
-
-static void dl_done(void *ud) {
-    DlJob *j = ud;
-    if (j->ok) {
-        char v[32];
-        snprintf(v, sizeof v, "%ld", j->total);
-        settings_set("about.downloads", v);
-        settings_set("about.latest", j->latest);
-    }
-    if (vn_screen_release(&j->p->base)) j->p->dl_state = j->ok ? 1 : -1;
-    free(j);
-}
-
-/* "1.0.0-beta.2" -> comparable parts; a release sorts after its betas */
-static void ver_parse(const char *v, int out[5]) {
-    memset(out, 0, sizeof(int) * 5);
-    if (*v == 'v' || *v == 'V') v++;
-    sscanf(v, "%d.%d.%d", &out[0], &out[1], &out[2]);
-    const char *pre = strchr(v, '-');
-    if (!pre) { out[3] = 9; return; }       /* final release */
-    out[3] = strstr(pre, "rc") ? 2 : strstr(pre, "beta") ? 1 : 0;
-    const char *d = pre;
-    while (*d && !(*d >= '0' && *d <= '9')) d++;
-    out[4] = atoi(d);
-}
-
-static int ver_newer(const char *a, const char *b) {   /* a newer than b */
-    int x[5], y[5];
-    ver_parse(a, x);
-    ver_parse(b, y);
-    for (int i = 0; i < 5; i++) if (x[i] != y[i]) return x[i] > y[i];
-    return 0;
-}
-
 static void fmt_count(char *out, size_t n, long v) {
     if (v >= 1000000) snprintf(out, n, "%ld,%03ld,%03ld", v / 1000000, v / 1000 % 1000, v % 1000);
     else if (v >= 1000) snprintf(out, n, "%ld,%03ld", v / 1000, v % 1000);
@@ -692,22 +656,22 @@ static void frame_about(Page *p) {
     snprintf(by, sizeof by, "Created by %s", VN_AUTHOR);
     as_txt(AS_T_LABEL, by, left.x, y, TH->accent_text, AS_AL_LEFT);
     y += as_txt_h(AS_T_LABEL) + AS_U(2);
-    const char *dl = settings_get("about.downloads");
+    long dl = up_downloads();
     char dls[64];
-    if (dl) { char n[32]; fmt_count(n, sizeof n, atol(dl)); snprintf(dls, sizeof dls, "%s downloads", n); }
-    else snprintf(dls, sizeof dls, p->dl_state < 0 ? "Download count unavailable" : "Counting downloads\xE2\x80\xA6");
+    if (dl >= 0) { char n[32]; fmt_count(n, sizeof n, dl); snprintf(dls, sizeof dls, "%s download%s", n, dl == 1 ? "" : "s"); }
+    else snprintf(dls, sizeof dls, up_state() == UP_CHECKING ? "Counting downloads\xE2\x80\xA6" : "Download count unavailable");
+    const char *dl_note = dl >= 0 && up_counts_stale() && up_state() != UP_CHECKING ? "last known count, on GitHub" : "on GitHub, across all releases";
     as_icon_download(left.x + AS_U(1), y + as_txt_h(AS_T_HEADING) / 2, AS_U(3), TH->text2);
     as_txt(AS_T_HEADING, dls, left.x + AS_U(4), y, TH->text, AS_AL_LEFT);
     y += as_txt_h(AS_T_HEADING);
-    as_txt(AS_T_META, "on GitHub, across all releases", left.x + AS_U(4), y, TH->text3, AS_AL_LEFT);
+    as_txt(AS_T_META, dl_note, left.x + AS_U(4), y, TH->text3, AS_AL_LEFT);
     as_txt_wrap(AS_T_META, "Unofficial app. Not affiliated with Nuvio, Stremio or Sony. VitaNuvio doesn't host or provide any content.",
                 left.x, as_bottom(left) - as_txt_h(AS_T_META) * 3, left.w, TH->text3, AS_AL_LEFT, 3);
 
-    const char *latest = settings_get("about.latest");
     char upd[96];
-    bool newer = latest && *latest && ver_newer(latest, VN_VERSION);
-    if (newer) snprintf(upd, sizeof upd, "%s is available on GitHub", latest);
-    else snprintf(upd, sizeof upd, p->dl_state == 0 ? "Checking for updates\xE2\x80\xA6" : latest ? "You're on the latest version" : "Couldn't check right now");
+    bool newer = up_state() == UP_AVAILABLE || up_state() == UP_READY;
+    if (newer) snprintf(upd, sizeof upd, "%s is available", up_latest());
+    else snprintf(upd, sizeof upd, up_state() == UP_CHECKING ? "Checking for updates\xE2\x80\xA6" : up_state() == UP_CURRENT ? "You're on the latest version" : "Check for a newer version");
     AsRowSpec rows[] = {
         { as_icon_download, newer ? "Update available" : "Updates", upd, NULL, AS_ACC_CHEVRON },
         { as_icon_heart, "Support development", "Donations through PayPal help my family and new features", NULL, AS_ACC_ICON },
@@ -717,9 +681,134 @@ static void frame_about(Page *p) {
     rows[0].selected = newer;
     rows[1].acc_icon = as_icon_heart_fill;
     int r = vn_list(as_id("vn.about"), body, rows, 4, &p->list, input, NULL);
-    if (r == 0 || r == 2) vn_open_url(r == 0 ? VN_REPO_URL "/releases" : VN_REPO_URL);
-    else if (r == 1) vn_open_url(VN_DONATE_URL);
+    if (r == 0) vn_push(page_create(P_UPDATES));
+    else if (r == 2) vn_open_url(VN_REPO_URL);
+    else if (r == 1) vn_push(page_create(P_DONATE));
     else if (r == 3) vn_push(page_create(P_CREDITS));
+    if (input && as_pressed(AS_BACK)) vn_pop();
+    hints2("Open", NULL, 0);
+}
+
+/* ------------------------------------------------------------------ updates */
+
+static void fmt_mb(char *out, size_t n, long bytes) { snprintf(out, n, "%.1f MB", bytes / 1048576.0); }
+
+static void frame_updates(Page *p) {
+    page_frame_begin(p, "Updates", NULL);
+    bool input = page_input(p);
+    UpState st = up_state();
+    AsRect body = as_frame_body();
+    AsRect left = as_cut_left(&body, AS_U(48));
+    as_cut_left(&body, AS_U(4));
+    /* status + release notes */
+    float y = left.y;
+    char head[96], sub[120];
+    if (st == UP_AVAILABLE || st == UP_DOWNLOADING || st == UP_READY) snprintf(head, sizeof head, "%s is available", up_latest());
+    else if (st == UP_CURRENT) snprintf(head, sizeof head, "You're up to date");
+    else if (st == UP_CHECKING) snprintf(head, sizeof head, "Checking GitHub\xE2\x80\xA6");
+    else if (st == UP_FAILED) snprintf(head, sizeof head, "Couldn't check for updates");
+    else snprintf(head, sizeof head, "VitaNuvio updates");
+    snprintf(sub, sizeof sub, "This Vita has version %s", VN_VERSION);
+    as_txt_fit(AS_T_TITLE, head, left.x, y, left.w, TH->text, AS_AL_LEFT);
+    y += as_txt_h(AS_T_TITLE);
+    as_txt(AS_T_CALLOUT, sub, left.x, y, TH->text2, AS_AL_LEFT);
+    y += as_txt_h(AS_T_CALLOUT) + AS_U(2);
+    if (st == UP_CHECKING) as_spinner(left.x + AS_U(3), y + AS_U(2), AS_U(3), TH->text2);
+    else if ((st == UP_FAILED || st == UP_DL_FAILED) && up_message()[0])
+        as_txt_wrap(AS_T_CALLOUT, up_message(), left.x, y, left.w, TH->danger, AS_AL_LEFT, 3);
+    else if (up_notes()[0] && (st == UP_AVAILABLE || st == UP_DOWNLOADING || st == UP_READY)) {
+        /* release notes without markdown markup, first lines only */
+        char notes[1600];
+        int o = 0;
+        for (const char *c = up_notes(); *c && o < (int)sizeof notes - 4; c++) {
+            if (*c == '*' || *c == '#' || *c == '`' || *c == '\r') continue;
+            if (*c == '!' && c[1] == '[') { while (*c && *c != '\n') c++; if (!*c) break; continue; }   /* images */
+            notes[o++] = *c == '\n' ? ' ' : *c;
+        }
+        notes[o] = 0;
+        as_txt(AS_T_LABEL, "What's new", left.x, y, TH->text, AS_AL_LEFT);
+        y += as_txt_h(AS_T_LABEL) + AS_HALF;
+        as_txt_wrap(AS_T_META, notes, left.x, y, left.w, TH->text2, AS_AL_LEFT, 9);
+    }
+
+    /* actions */
+    char check_d[96], dl_d[120], inst_d[160], size[32] = "";
+    if (up_size() > 0) fmt_mb(size, sizeof size, up_size());
+    snprintf(check_d, sizeof check_d, "%s", st == UP_CHECKING ? "Checking\xE2\x80\xA6" : "Ask GitHub for the newest release");
+    if (st == UP_DOWNLOADING) snprintf(dl_d, sizeof dl_d, "Downloading %s\xE2\x80\xA6", size);
+    else if (st == UP_READY) snprintf(dl_d, sizeof dl_d, "Downloaded and checked (%s)", size);
+    else if (st == UP_AVAILABLE || st == UP_DL_FAILED) snprintf(dl_d, sizeof dl_d, "%s  \xC2\xB7  %s", up_latest(), size[0] ? size : "VPK");
+    else snprintf(dl_d, sizeof dl_d, "Nothing newer to download");
+    snprintf(inst_d, sizeof inst_d, "Opens VitaShell with the update saved as %s", up_file());
+    AsRowSpec rows[] = {
+        { as_icon_refresh, "Check for updates", check_d, NULL, AS_ACC_NONE },
+        { as_icon_download, "Download update", dl_d, NULL, AS_ACC_NONE },
+        { as_icon_check, "Install update", inst_d, NULL, AS_ACC_CHEVRON },
+        { as_icon_clock, "Check at start-up", "Tell me when a new version is out", NULL, AS_ACC_TOGGLE },
+    };
+    rows[0].disabled = st == UP_CHECKING || st == UP_DOWNLOADING;
+    rows[1].disabled = !(st == UP_AVAILABLE || st == UP_DL_FAILED);
+    rows[1].selected = st == UP_AVAILABLE;
+    rows[2].disabled = st != UP_READY;
+    rows[2].selected = st == UP_READY;
+    rows[3].on = vn_setting_on("update.auto", 1);
+    int r = vn_list(as_id("vn.updates"), body, rows, 4, &p->list, input, NULL);
+    if (st == UP_DOWNLOADING) as_spinner(as_right(body) - AS_U(4), body.y + AS_H_ROW_DETAIL + AS_HALF + AS_H_ROW_DETAIL / 2, AS_U(2), TH->text2);
+    if (r == 0) up_check(0);
+    else if (r == 1) up_download();
+    else if (r == 2) { p->dlg = DLG_INSTALL; p->dlg_focus = 1; }
+    else if (r == 3) settings_set("update.auto", rows[3].on ? "0" : "1");
+    if (input && as_pressed(AS_BACK)) vn_pop();
+    hints2("Select", NULL, 0);
+    /* not destructive: a plain confirm */
+    float open = as_spring(as_id("vn.up.dlg"), p->dlg == DLG_INSTALL ? 1.f : 0.f, AS_SPRING_GLIDE);
+    if (open > 0.01f) {
+        char b[300];
+        snprintf(b, sizeof b, "VitaNuvio closes and VitaShell opens. Go to ux0:, select VitaNuvio-update.vpk and press Cross to install. Your settings and lists are kept.");
+        AsDialog d = { "Install the update?", b, "Not now", "Open VitaShell", false, p->dlg_focus };
+        int res = -1;
+        if (p->dlg == DLG_INSTALL) {
+            if (as_nav(AS_LEFT)) p->dlg_focus = 0;
+            if (as_nav(AS_RIGHT)) p->dlg_focus = 1;
+            if (as_pressed(AS_CONFIRM)) res = p->dlg_focus;
+            if (as_pressed(AS_BACK)) res = 0;
+            d.focus = p->dlg_focus;
+            as_input_consume();
+        }
+        int t = as_dialog(as_id("vn.up.dialog"), &d, open);
+        if (t >= 0 && p->dlg == DLG_INSTALL) res = t;
+        if (res >= 0) { p->dlg = DLG_NONE; if (res == 1) up_launch_installer(); }
+    }
+}
+
+/* ------------------------------------------------------------------ support / donate */
+
+static void frame_donate(Page *p) {
+    page_frame_begin(p, "Support VitaNuvio", NULL);
+    bool input = page_input(p);
+    AsRect body = as_frame_body();
+    /* the QR code on a white card, scannable with a phone */
+    AsRect card = as_rect(body.x, body.y, AS_U(30), AS_U(30));
+    as_elevation(card, AS_R_LG, AS_ELEV_2);
+    vn_qr(VN_DONATE_URL, card);
+    as_txt(AS_T_META, "Scan with your phone's camera", as_cx(card), as_bottom(card) + AS_U(1), TH->text2, AS_AL_CENTER);
+    float x = as_right(card) + AS_U(5), w = as_right(body) - x, y = body.y;
+    as_txt(AS_T_TITLE, "Thank you for using VitaNuvio", x, y, TH->text, AS_AL_LEFT);
+    y += as_txt_h(AS_T_TITLE) + AS_U(1);
+    y += as_txt_wrap(AS_T_CALLOUT, "VitaNuvio is free and always will be. If it brings your Vita back to life, a donation helps support my family and pays for new features, fixes and testing on real hardware.",
+                     x, y, w, TH->text2, AS_AL_LEFT, 5);
+    y += AS_U(2);
+    as_txt(AS_T_META, "Donate with PayPal", x, y, TH->text3, AS_AL_LEFT);
+    y += as_txt_h(AS_T_META);
+    as_txt(AS_T_DISPLAY, "paypal.me/IsraelSQlr", x, y, TH->accent_text, AS_AL_LEFT);
+    y += as_txt_h(AS_T_DISPLAY) + AS_U(2);
+    AsRowSpec rows[] = {
+        { as_icon_heart, "Open PayPal in the browser", "paypal.me/IsraelSQlr", NULL, AS_ACC_CHEVRON },
+        { as_icon_star, "Star VitaNuvio on GitHub", "Helps others find it", NULL, AS_ACC_CHEVRON },
+    };
+    int r = vn_list(as_id("vn.donate"), as_rect(x - AS_U(2), y, w + AS_U(2), as_bottom(body) - y), rows, 2, &p->list, input, NULL);
+    if (r == 0) vn_open_url(VN_DONATE_URL);
+    else if (r == 1) vn_open_url(VN_REPO_URL);
     if (input && as_pressed(AS_BACK)) vn_pop();
     hints2("Open", NULL, 0);
 }
@@ -736,6 +825,7 @@ static void frame_credits(Page *p) {
         { as_icon_folder, "TheFloW", "VitaShell and HENkaku", NULL, AS_ACC_NONE },
         { as_icon_display, "SDL2, SDL2_ttf, FreeType, HarfBuzz", "Graphics, input and text", NULL, AS_ACC_NONE },
         { as_icon_image, "libwebp, stb_image, NanoSVG", "Google, Sean Barrett, Mikko Mononen", NULL, AS_ACC_NONE },
+        { as_icon_grid, "QR Code generator", "Project Nayuki", NULL, AS_ACC_NONE },
         { as_icon_info, "Figtree and Mage Icons", "Erik Kennedy; mageicons.com", NULL, AS_ACC_NONE },
     };
     vn_list(as_id("vn.credits"), as_frame_body(), rows, (int)AS_LEN(rows), &p->list, input, NULL);
@@ -759,6 +849,8 @@ static void page_frame(VnScreen *s) {
     case P_APPEARANCE: frame_appearance(p); break;
     case P_ABOUT: frame_about(p); break;
     case P_CREDITS: frame_credits(p); break;
+    case P_UPDATES: frame_updates(p); break;
+    case P_DONATE: frame_donate(p); break;
     }
 }
 
@@ -786,6 +878,7 @@ static VnScreen *page_create(int kind) {
         const char *e = settings_get("acct.email");
         if (e && !account_signed_in()) snprintf(p->email, sizeof p->email, "%s", e);
     }
+    if (kind == P_UPDATES && up_state() != UP_READY && up_state() != UP_DOWNLOADING && up_state() != UP_AVAILABLE) up_check(1);
     if (kind == P_ABOUT) {
 #ifdef __vita__
         p->icon = as_image_load("app0:sce_sys/icon0.png", 256);
@@ -793,8 +886,7 @@ static VnScreen *page_create(int kind) {
         const char *ip = getenv("VN_ICON");
         p->icon = ip ? as_image_load(ip, 256) : NULL;
 #endif
-        DlJob *j = calloc(1, sizeof(DlJob));
-        if (j) { j->p = p; vn_screen_retain(&p->base); jobs_submit(dl_work, dl_done, j); }
+        if (up_state() != UP_READY && up_state() != UP_DOWNLOADING) up_check(1);
     }
     return &p->base;
 }
